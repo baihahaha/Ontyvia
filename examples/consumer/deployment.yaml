@@ -1,0 +1,71 @@
+deployment: consumer-local
+releases: { consumer.shared: latest, consumer.ride: latest, consumer.food: latest }
+mappings:
+  - object: consumer.shared.User
+    source: ride
+    asset: users
+    identity: { fields: { userId: user_id } }
+    fields: { name: name }
+  - object: consumer.shared.User
+    source: food
+    asset: eaters
+    identity: { method: linked, field: eater_id, linkSet: food-users }
+    fields: { foodTier: tier }
+  - object: consumer.shared.Payment
+    source: payments
+    asset: payments
+    identity: { fields: { paymentId: id } }
+    fields: { amount: amount }
+  - object: consumer.shared.Refund
+    source: payments
+    asset: refunds
+    identity: { fields: { refundId: id } }
+    fields: { amount: amount, refundedAt: at }
+  - object: consumer.ride.RideOrder
+    source: ride
+    asset: rides
+    identity: { fields: { orderId: ride_id } }
+    fields:
+      placedAt: requested_at
+      state: { column: status, values: { requested: placed, driving: active, done: completed, void: cancelled } }
+      pickup: pickup
+      destination: destination
+  - object: consumer.ride.Driver
+    source: ride
+    asset: drivers
+    identity: { fields: { driverId: driver_id } }
+    fields: { name: name, available: is_free }
+  - object: consumer.food.FoodOrder
+    source: food
+    asset: orders
+    identity: { fields: { orderId: order_id } }
+    fields: { placedAt: created, state: state, restaurant: restaurant, items: dishes }
+relationships:
+  - relationship: consumer.shared.places
+    source: ride
+    asset: rides
+    sourceKey: { field: user_id }
+    targetKey: { field: ride_id, objectType: consumer.ride.RideOrder }
+  - relationship: consumer.shared.places
+    source: food
+    asset: orders
+    sourceKey: { method: linked, field: eater_id, linkSet: food-users }
+    targetKey: { field: order_id, objectType: consumer.food.FoodOrder }
+  - relationship: consumer.shared.settles
+    source: payments
+    asset: payments
+    sourceKey: { field: id }
+    targetKey: { field: order_ref }
+  - relationship: consumer.shared.refundedBy
+    source: payments
+    asset: refunds
+    sourceKey: { field: payment_id }
+    targetKey: { field: id }
+  - relationship: consumer.ride.assignedTo
+    source: ride
+    asset: rides
+    sourceKey: { field: ride_id }
+    targetKey: { field: driver_id }
+actions:
+  consumer.shared.RequestRefund: payment-system
+  consumer.ride.ReassignDriver: dispatch-system

@@ -1,0 +1,16 @@
+namespace: consumer.food
+description: Food delivery.
+owner: food-team
+dependsOn: [consumer.shared]
+objectTypes:
+  FoodOrder:
+    description: A request to have a meal delivered.
+    identity: [orderId]
+    properties:
+      orderId: { type: string, required: true }
+      placedAt: { type: timestamp, required: true }
+      state: { type: enum, values: [placed, active, completed, cancelled], required: true }
+      restaurant: { type: string, required: true }
+      items: { type: string, many: true, description: Dishes in the order. }
+    implements:
+      consumer.shared.Order: { orderId: orderId, placedAt: placedAt, state: state }

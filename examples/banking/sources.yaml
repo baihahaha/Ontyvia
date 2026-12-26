@@ -1,0 +1,13 @@
+# Connections of the local environment. Kept apart from the ontology and its mappings.
+sources:
+  core: { provider: sqlite, path: core_banking.db }
+  crm: { provider: sqlite, path: crm.db }
+  lake: { provider: duckdb, path: lake.duckdb }
+  risk: { provider: sqlite, path: risk_system.db }
+  invest: { provider: sqlite, path: investment_system.db }
+  disputes: { provider: sqlite, path: disputes.db }
+executors:
+  risk-system: { adapter: "examples.banking.systems:RiskSystem" }
+  investment-system: { adapter: "examples.banking.systems:InvestmentSystem" }
+functions:
+  risk-scoring: "examples.banking.systems:score_customer_risk"

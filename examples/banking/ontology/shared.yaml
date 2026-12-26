@@ -1,0 +1,96 @@
+namespace: banking.shared
+description: Concepts used across banking domains.
+owner: enterprise-architecture
+sharedProperties:
+  countryCode: { type: string, description: ISO 3166-1 alpha-2 country code. }
+interfaces:
+  Customer:
+    description: A person or organization that holds a relationship with the bank.
+    synonyms: [client, account holder]
+    properties:
+      customerId: { type: string, required: true, description: The bank-wide customer number. }
+      displayName: { type: string, required: true, classification: confidential, description: Name shown to staff. }
+      riskProfile: { type: enum, values: [low, medium, high], description: Risk the customer is willing and able to bear. }
+      country: { shared: countryCode }
+objectTypes:
+  IndividualCustomer:
+    description: A natural person who is a customer.
+    identity: [customerId]
+    properties:
+      customerId: { type: string, required: true }
+      fullName: { type: string, required: true, classification: confidential }
+      email: { type: string, classification: restricted, description: Contact email address. }
+      birthDate: { type: date, classification: restricted }
+      country: { shared: countryCode }
+      riskProfile: { type: enum, values: [low, medium, high] }
+      segment: { type: string, description: Marketing segment from the CRM. }
+    implements:
+      Customer: { customerId: customerId, displayName: fullName, riskProfile: riskProfile, country: country }
+  CorporateCustomer:
+    description: A legal entity that is a customer.
+    identity: [customerId]
+    properties:
+      customerId: { type: string, required: true }
+      legalName: { type: string, required: true, classification: confidential }
+      registrationNumber: { type: string }
+      country: { shared: countryCode }
+      riskProfile: { type: enum, values: [low, medium, high] }
+      segment: { type: string }
+    implements:
+      Customer: { customerId: customerId, displayName: legalName, riskProfile: riskProfile, country: country }
+  Account:
+    description: An account the bank keeps for one or more customers.
+    identity: [accountNumber]
+    properties:
+      accountNumber: { type: string, required: true }
+      kind: { type: enum, values: [current, savings, investment], required: true }
+      currency: { type: string, required: true }
+      balance: { type: decimal, required: true, classification: confidential }
+      openedOn: { type: date, required: true }
+      transactionCount:
+        type: integer
+        description: Number of transactions booked on this account.
+        derived: count(self.contains)
+  Transaction:
+    kind: event
+    description: A booked movement of money on an account.
+    identity: [transactionId]
+    occurredAt: bookedAt
+    properties:
+      transactionId: { type: string, required: true }
+      amount: { type: decimal, required: true, classification: confidential }
+      currency: { type: string, required: true }
+      bookedAt: { type: timestamp, required: true }
+      counterparty: { type: string }
+      counterpartyCountry: { shared: countryCode }
+      channel: { type: enum, values: [branch, online, card, wire] }
+relationshipTypes:
+  owns:
+    description: A customer is a legal owner of an account.
+    source: Customer
+    target: Account
+    inverseName: ownedBy
+    sourceCardinality: 1..n
+    targetCardinality: 0..n
+    properties:
+      ownershipShare: { type: decimal, description: Share of ownership between 0 and 1. }
+  contains:
+    description: A transaction is booked on an account.
+    source: Account
+    target: Transaction
+    inverseName: containedIn
+    sourceCardinality: 1..1
+    targetCardinality: 0..n
+policies:
+  StaffReadCustomers:
+    description: Bank staff and their applications can read shared banking objects.
+    subject: { roles: [risk-officer, risk-manager, advisor, risk-analyst] }
+    operation: read
+    resources: [Customer, Account, Transaction]
+    effect: allow
+  RiskReadsRestricted:
+    description: Risk managers can read restricted personal data.
+    subject: { roles: [risk-manager], actorTypes: [person] }
+    operation: read
+    classification: restricted
+    effect: allow

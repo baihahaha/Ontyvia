@@ -1,0 +1,7 @@
+# Local demo identities. The prototype has no authentication; do not expose it to a network.
+- { id: olivia, label: Olivia (risk officer), roles: [risk-officer] }
+- { id: marcus, label: Marcus (risk manager), roles: [risk-manager] }
+- { id: ada, label: Ada (investment advisor), roles: [advisor] }
+- { id: risk-agent, label: Risk agent, type: agent, roles: [risk-analyst] }
+- { id: mona, label: Mona (ontology modeler), roles: [modeler] }
+- { id: rafael, label: Rafael (ontology reviewer), roles: [reviewer, auditor] }

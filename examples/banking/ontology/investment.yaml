@@ -1,0 +1,82 @@
+namespace: banking.investment
+description: Investment products and orders.
+owner: investment-management
+dependsOn: [banking.shared]
+objectTypes:
+  Product:
+    description: An investment product the bank offers.
+    identity: [productCode]
+    properties:
+      productCode: { type: string, required: true }
+      name: { type: string, required: true }
+      riskLevel: { type: enum, values: [low, medium, high], required: true }
+  InvestmentOrder:
+    description: A customer's instruction to invest in a product.
+    identity: [orderNumber]
+    properties:
+      orderNumber: { type: string, required: true }
+      amount: { type: decimal, required: true, classification: confidential }
+      status: { type: enum, values: [submitted, executed, cancelled], required: true }
+relationshipTypes:
+  initiates:
+    description: The customer who placed an investment order.
+    source: banking.shared.Customer
+    target: InvestmentOrder
+    inverseName: initiatedBy
+    sourceCardinality: 1..1
+    targetCardinality: 0..n
+  investsIn:
+    description: The product an investment order is for.
+    source: InvestmentOrder
+    target: Product
+    inverseName: orderedIn
+    sourceCardinality: 0..n
+    targetCardinality: 1..1
+functions:
+  CheckInvestmentSuitability:
+    description: Whether a product's risk level fits the customer's risk profile.
+    parameters: { customer: object-ref<banking.shared.Customer>, product: object-ref<Product> }
+    output: boolean
+    expression: >-
+      product.riskLevel == 'low' || customer.riskProfile == 'high'
+      || (product.riskLevel == 'medium' && customer.riskProfile == 'medium')
+rules:
+  ProductIsSuitable:
+    description: Customers may only buy products that fit their risk profile.
+    parameters: { customer: object-ref<banking.shared.Customer>, product: object-ref<Product> }
+    condition: CheckInvestmentSuitability(customer, product)
+    message: The product's risk level does not fit the customer's risk profile.
+  PositiveAmount:
+    description: An order must be for a positive amount.
+    parameters: { amount: decimal }
+    condition: amount > 0
+    message: The amount must be greater than zero.
+actionTypes:
+  SubmitInvestmentOrder:
+    description: Places an investment order for a customer.
+    parameters:
+      customer: { type: "object-ref<banking.shared.Customer>" }
+      product: { type: object-ref<Product> }
+      amount: { type: decimal }
+    output: object-ref<InvestmentOrder>
+    preconditions: [{ rule: ProductIsSuitable }, { rule: PositiveAmount, enforcement: executor }]
+    effects: [{ creates: InvestmentOrder }, { links: initiates }, { links: investsIn }]
+policies:
+  AdvisorsReadInvestments:
+    description: Advisors can read products and orders.
+    subject: { roles: [advisor] }
+    operation: read
+    resources: [Product, InvestmentOrder]
+    effect: allow
+  AdvisorsCheckSuitability:
+    description: Advisors can check suitability.
+    subject: { roles: [advisor] }
+    operation: invoke
+    resources: [CheckInvestmentSuitability]
+    effect: allow
+  AdvisorsSubmitOrders:
+    description: Advisors can place orders.
+    subject: { roles: [advisor] }
+    operation: invoke
+    resources: [SubmitInvestmentOrder]
+    effect: allow

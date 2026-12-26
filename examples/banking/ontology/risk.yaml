@@ -1,0 +1,114 @@
+namespace: banking.risk
+description: Detection and handling of customer risk.
+owner: risk-management
+dependsOn: [banking.shared]
+objectTypes:
+  RiskCase:
+    description: A formal investigation of possible risk concerning one customer.
+    synonyms: [investigation, alert case]
+    identity: [caseNumber]
+    properties:
+      caseNumber: { type: string, required: true, description: Issued by the risk management system. }
+      reason: { type: string, required: true }
+      status: { type: enum, values: [open, investigating, closed], required: true }
+      openedAt: { type: timestamp, required: true }
+    constraints: [CaseConcernsCustomer]
+relationshipTypes:
+  concerns:
+    description: The customer a risk case is about.
+    source: RiskCase
+    target: banking.shared.Customer
+    inverseName: subjectOf
+    sourceCardinality: 0..n
+    targetCardinality: 1..1
+  triggeredBy:
+    description: The transactions that gave rise to a risk case.
+    source: RiskCase
+    target: banking.shared.Transaction
+    inverseName: triggers
+    sourceCardinality: 0..n
+    targetCardinality: 0..n
+functions:
+  CountOpenCases:
+    description: Number of risk cases about a customer that are not closed.
+    parameters: { customer: object-ref<banking.shared.Customer> }
+    output: integer
+    expression: count(customer.subjectOf, c => c.status != 'closed')
+  CalculateCustomerExposure:
+    description: Total amount of a customer's transactions with counterparties in high-risk countries.
+    parameters: { customer: object-ref<banking.shared.Customer> }
+    output: decimal
+    expression: >-
+      sum(filter(customer.owns.contains, t => t.counterpartyCountry in ['KP', 'IR', 'SY']), t => t.amount)
+  ScoreCustomerRisk:
+    description: Risk score from 0 to 100, calculated by the risk scoring model.
+    parameters: { customer: object-ref<banking.shared.Customer> }
+    output: integer
+    external: true
+    reads: [banking.shared.owns, banking.shared.contains, banking.shared.Transaction.amount,
+            banking.shared.Transaction.counterpartyCountry]
+rules:
+  CaseConcernsCustomer:
+    description: A risk case is only valid when it is linked to a customer.
+    parameters: { riskCase: object-ref<RiskCase> }
+    condition: riskCase.concerns != null
+    message: A risk case must concern a valid customer.
+  NoOpenCase:
+    description: A customer has at most one open risk case.
+    parameters: { customer: object-ref<banking.shared.Customer> }
+    condition: CountOpenCases(customer) == 0
+    message: This customer already has an open risk case.
+  TransactionsBelongToCustomer:
+    description: A case about a customer cites only that customer's transactions.
+    parameters:
+      customer: object-ref<banking.shared.Customer>
+      transactions: object-set<banking.shared.Transaction>
+    condition: all(transactions, t => customer in t.containedIn.ownedBy)
+    message: Every transaction must belong to an account the customer owns.
+actionTypes:
+  CreateRiskCase:
+    description: Opens a risk case about a customer, citing the transactions that raised concern.
+    parameters:
+      customer: { type: "object-ref<banking.shared.Customer>" }
+      transactions: { type: "object-set<banking.shared.Transaction>" }
+      reason: { type: string, description: Why the case is opened. }
+    output: object-ref<RiskCase>
+    preconditions:
+      - { rule: NoOpenCase, enforcement: executor }
+      - { rule: TransactionsBelongToCustomer, enforcement: precheck }
+    effects:
+      - { creates: RiskCase }
+      - { links: concerns }
+      - { links: triggeredBy }
+    failures: [DuplicateCase, CustomerNotFound]
+policies:
+  RiskReadsCases:
+    description: Risk staff can read risk cases.
+    subject: { roles: [risk-officer, risk-manager, risk-analyst] }
+    operation: read
+    resources: [RiskCase]
+    effect: allow
+  RiskUsesFunctions:
+    description: Risk staff can calculate exposure and scores.
+    subject: { roles: [risk-officer, risk-manager, risk-analyst] }
+    operation: invoke
+    resources: [CountOpenCases, CalculateCustomerExposure, ScoreCustomerRisk]
+    effect: allow
+  RiskOpensCases:
+    description: Risk officers and risk analysts can open risk cases.
+    subject: { roles: [risk-officer, risk-analyst] }
+    operation: invoke
+    resources: [CreateRiskCase]
+    effect: allow
+  AgentsNeedApproval:
+    description: A case opened by an agent needs a person's approval.
+    subject: { actorTypes: [agent] }
+    operation: invoke
+    resources: [CreateRiskCase]
+    effect: require-approval
+  ManagersApproveCases:
+    description: Risk managers decide on requested cases.
+    subject: { roles: [risk-manager] }
+    operation: approve
+    resources: [CreateRiskCase]
+    effect: allow

@@ -1,0 +1,6 @@
+# Local demo identities. The prototype has no authentication; do not expose it to a network.
+- { id: sam, label: Sam (support), roles: [support] }
+- { id: lee, label: Lee (support lead), roles: [support, support-lead] }
+- { id: support-agent, label: Support agent, type: agent, roles: [support] }
+- { id: mona, label: Mona (ontology modeler), roles: [modeler] }
+- { id: rafael, label: Rafael (ontology reviewer), roles: [reviewer, auditor] }

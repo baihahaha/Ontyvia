@@ -1,0 +1,7 @@
+sources:
+  ride: { provider: sqlite, path: ride.db }
+  food: { provider: duckdb, path: food.duckdb }
+  payments: { provider: sqlite, path: payments.db }
+executors:
+  payment-system: { adapter: "examples.consumer.systems:PaymentSystem" }
+  dispatch-system: { adapter: "examples.consumer.systems:DispatchSystem" }

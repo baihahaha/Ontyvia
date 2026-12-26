@@ -1,0 +1,100 @@
+deployment: banking-local
+releases: { banking.shared: latest, banking.risk: latest, banking.investment: latest }
+mappings:
+  - object: banking.shared.IndividualCustomer
+    source: core
+    asset: customers
+    filter: { cust_kind: P }
+    identity: { method: derived, field: cust_no, format: "C-{value}" }
+    fields: { fullName: full_name, email: email, birthDate: birth_date, country: country }
+  - object: banking.shared.IndividualCustomer
+    source: crm
+    asset: contacts
+    identity: { method: linked, field: contact_id, linkSet: crm-customers }
+    fields:
+      segment: segment
+      riskProfile: { column: risk_appetite, values: { "1": low, "2": medium, "3": high } }
+  - object: banking.shared.CorporateCustomer
+    source: core
+    asset: customers
+    filter: { cust_kind: O }
+    identity: { method: derived, field: cust_no, format: "C-{value}" }
+    fields: { legalName: full_name, registrationNumber: reg_no, country: country }
+  - object: banking.shared.CorporateCustomer
+    source: crm
+    asset: contacts
+    identity: { method: linked, field: contact_id, linkSet: crm-customers }
+    fields:
+      segment: segment
+      riskProfile: { column: risk_appetite, values: { "1": low, "2": medium, "3": high } }
+  - object: banking.shared.Account
+    source: core
+    asset: accounts
+    identity: { fields: { accountNumber: acct_no } }
+    fields:
+      kind: { column: acct_type, values: { CUR: current, SAV: savings, INV: investment } }
+      currency: currency
+      balance: balance
+      openedOn: opened_on
+  - object: banking.shared.Transaction
+    source: lake
+    asset: transactions
+    identity: { fields: { transactionId: txn_id } }
+    fields:
+      amount: amount
+      currency: currency
+      bookedAt: booked_at
+      counterparty: counterparty
+      counterpartyCountry: cp_country
+      channel: channel
+  - object: banking.risk.RiskCase
+    source: risk
+    asset: cases
+    identity: { fields: { caseNumber: case_no } }
+    fields: { reason: reason, status: status, openedAt: opened_at }
+  - object: banking.investment.Product
+    source: invest
+    asset: products
+    identity: { fields: { productCode: code } }
+    fields: { name: name, riskLevel: risk_level }
+  - object: banking.investment.InvestmentOrder
+    source: invest
+    asset: orders
+    identity: { fields: { orderNumber: order_no } }
+    fields: { amount: amount, status: status }
+relationships:
+  - relationship: banking.shared.owns
+    source: core
+    asset: account_holders
+    sourceKey: { method: derived, field: cust_no, format: "C-{value}" }
+    targetKey: { field: acct_no }
+    fields: { ownershipShare: share }
+  - relationship: banking.shared.contains
+    source: lake
+    asset: transactions
+    sourceKey: { field: acct_no }
+    targetKey: { field: txn_id }
+  - relationship: banking.risk.concerns
+    source: risk
+    asset: cases
+    sourceKey: { field: case_no }
+    targetKey: { field: customer_id }
+  - relationship: banking.risk.triggeredBy
+    source: risk
+    asset: case_transactions
+    sourceKey: { field: case_no }
+    targetKey: { field: txn_id }
+  - relationship: banking.investment.initiates
+    source: invest
+    asset: orders
+    sourceKey: { field: customer_id }
+    targetKey: { field: order_no }
+  - relationship: banking.investment.investsIn
+    source: invest
+    asset: orders
+    sourceKey: { field: order_no }
+    targetKey: { field: product_code }
+functions: { banking.risk.ScoreCustomerRisk: risk-scoring }
+actions:
+  banking.risk.CreateRiskCase: risk-system
+  banking.investment.SubmitInvestmentOrder: investment-system

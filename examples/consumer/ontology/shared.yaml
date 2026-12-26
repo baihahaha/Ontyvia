@@ -1,0 +1,101 @@
+namespace: consumer.shared
+description: Concepts shared by ride-hailing and food delivery.
+owner: platform-team
+interfaces:
+  Order:
+    description: A service a user has requested and pays for.
+    properties:
+      orderId: { type: string, required: true }
+      placedAt: { type: timestamp, required: true }
+      state: { type: enum, values: [placed, active, completed, cancelled], required: true }
+objectTypes:
+  User:
+    description: A person registered with one or more of the services.
+    synonyms: [customer, rider, eater]
+    identity: [userId]
+    properties:
+      userId: { type: string, required: true }
+      name: { type: string, required: true, classification: confidential }
+      foodTier: { type: string, description: Loyalty tier in food delivery. }
+  Payment:
+    description: Money taken from a user for an order.
+    identity: [paymentId]
+    properties:
+      paymentId: { type: string, required: true }
+      amount: { type: decimal, required: true }
+      refundable:
+        type: decimal
+        description: Amount that has not been refunded yet.
+        derived: self.amount - sum(self.refundedBy, r => r.amount)
+  Refund:
+    kind: event
+    description: Money returned to a user for a payment.
+    identity: [refundId]
+    occurredAt: refundedAt
+    properties:
+      refundId: { type: string, required: true }
+      amount: { type: decimal, required: true }
+      refundedAt: { type: timestamp, required: true }
+relationshipTypes:
+  places:
+    description: The user who placed an order.
+    source: User
+    target: Order
+    inverseName: placedBy
+    sourceCardinality: 1..1
+  settles:
+    description: The payment that covers an order.
+    source: Payment
+    target: Order
+    inverseName: settledBy
+    sourceCardinality: 0..1
+    targetCardinality: 1..1
+  refundedBy:
+    description: Refunds made against a payment.
+    source: Payment
+    target: Refund
+    inverseName: refunds
+    sourceCardinality: 1..1
+rules:
+  WithinRefundableAmount:
+    description: A refund cannot exceed what is left of the payment.
+    parameters: { order: object-ref<Order>, amount: decimal }
+    condition: amount > 0 && amount <= order.settledBy.refundable
+    message: The refund exceeds the permitted amount.
+actionTypes:
+  RequestRefund:
+    description: Refunds part or all of the payment for an order.
+    parameters:
+      order: { type: object-ref<Order> }
+      amount: { type: decimal }
+      reason: { type: string }
+    output: object-ref<Refund>
+    preconditions: [{ rule: WithinRefundableAmount, enforcement: executor }]
+    effects: [{ creates: Refund }, { links: refundedBy }]
+    failures: [ExceedsRefundable]
+policies:
+  SupportReads:
+    description: Support staff and agents can read orders, users and payments.
+    subject: { roles: [support] }
+    operation: read
+    resources: [User, Order, Payment, Refund]
+    effect: allow
+  SupportRefunds:
+    description: Support can request refunds.
+    subject: { roles: [support] }
+    operation: invoke
+    resources: [RequestRefund]
+    effect: allow
+  LargeAgentRefunds:
+    description: An agent's refund above 20 needs a person's approval.
+    subject: { actorTypes: [agent] }
+    operation: invoke
+    resources: [RequestRefund]
+    condition: amount > 20
+    effect: require-approval
+  LeadsApproveRefunds:
+    description: Support leads approve refunds.
+    subject: { roles: [support-lead] }
+    operation: approve
+    resources: [RequestRefund]
+    effect: allow

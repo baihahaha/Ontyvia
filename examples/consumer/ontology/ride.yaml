@@ -1,0 +1,61 @@
+namespace: consumer.ride
+description: Ride-hailing.
+owner: ride-team
+dependsOn: [consumer.shared]
+objectTypes:
+  RideOrder:
+    description: A request to be driven from one place to another.
+    identity: [orderId]
+    properties:
+      orderId: { type: string, required: true }
+      placedAt: { type: timestamp, required: true }
+      state: { type: enum, values: [placed, active, completed, cancelled], required: true }
+      pickup: { type: string, required: true }
+      destination: { type: string, required: true }
+    implements:
+      consumer.shared.Order: { orderId: orderId, placedAt: placedAt, state: state }
+  Driver:
+    description: A person who carries out rides.
+    identity: [driverId]
+    properties:
+      driverId: { type: string, required: true }
+      name: { type: string, required: true }
+      available: { type: boolean, required: true }
+relationshipTypes:
+  assignedTo:
+    description: The driver currently responsible for a ride.
+    source: RideOrder
+    target: Driver
+    inverseName: assignments
+    targetCardinality: 0..1
+rules:
+  DriverIsAvailable:
+    description: Only available drivers can take a ride.
+    parameters: { driver: object-ref<Driver> }
+    condition: driver.available
+    message: This driver is not available.
+  RideIsOpen:
+    description: Only rides that have not ended can change driver.
+    parameters: { ride: object-ref<RideOrder> }
+    condition: ride.state in ['placed', 'active']
+    message: This ride has already ended.
+actionTypes:
+  ReassignDriver:
+    description: Gives a ride to a different driver.
+    parameters: { ride: { type: object-ref<RideOrder> }, driver: { type: object-ref<Driver> } }
+    preconditions: [{ rule: RideIsOpen, enforcement: executor }, { rule: DriverIsAvailable, enforcement: executor }]
+    effects: [{ unlinks: assignedTo }, { links: assignedTo }, { updates: Driver, properties: [available] }]
+    failures: [DriverUnavailable]
+policies:
+  SupportReadsRides:
+    description: Support can read drivers.
+    subject: { roles: [support] }
+    operation: read
+    resources: [Driver]
+    effect: allow
+  SupportReassigns:
+    description: Support can change the driver of a ride.
+    subject: { roles: [support] }
+    operation: invoke
+    resources: [ReassignDriver]
+    effect: allow

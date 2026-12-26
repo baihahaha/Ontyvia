@@ -1,0 +1,99 @@
+# Decisions and Open Questions
+
+**Updated:** 2026-12-26
+**Applies to:** [Product Definition v0.3](product-definition.md), [Meta-model v0.2](ontology-meta-model.md) and the first prototype
+
+This file records what has been decided, and what is still open together with the answer the prototype currently uses. When a question is settled, move it to the decisions.
+
+## 1. Open Questions
+
+Each has a working answer, so nothing is blocked. The ones worth settling first are at the top.
+
+### Settle first
+
+| # | Question | Working answer in the prototype | Why it matters |
+|---|---|---|---|
+| **Q1** | Who runs a query that spans several data sources? (OQ-1 in the product definition) | The source applies the filters it can. Ontyvia joins the rest by key in memory, up to 10,000 objects per type, and refuses larger queries instead of returning a partial answer. | Sets the boundary with a federation engine and the scale Ontyvia can serve. |
+| **Q2** | Whose permissions apply when a rule reads data the caller cannot see? | Preconditions are checked with platform authority. The caller sees the outcome and the rule's message, never the data. Calling a Function or Rule directly requires read access to everything it uses. | An outcome can still reveal something, such as that a customer has an open case. |
+| **Q3** | Which open-source license? | None chosen; there is no LICENSE file. | Nobody else can legally reuse the code until this is settled. |
+| **Q4** | How should money be modeled? | A plain `decimal`, with currency as a separate property. | Totals across currencies are possible today and meaningless. A `money` type would prevent them. |
+| **Q5** | How are users authenticated? | Not at all. The caller names a demo identity, and the server listens on localhost only. | Required before anyone else can use it. |
+
+### Ontology model
+
+| # | Question | Working answer |
+|---|---|---|
+| **Q6** | Do properties and relationships need history, so that a past state can be queried? | No. Events cover what happened; objects show the current state. |
+| **Q7** | Do allowed status changes need their own element? | No. Rules on Actions cover it. |
+| **Q8** | Is a business metric its own element? | No. It is a Function or an aggregation. |
+| **Q9** | How does a business unit extend a shared namespace without copying it? | By adding relationships, Rules and Actions in its own namespace. It cannot add properties to a type it does not own. |
+| **Q10** | Can Policies filter individual objects, for example by region? | Not yet. Policies cover types, properties and Actions. Conditions apply to invocation only. |
+| **Q11** | How do elements map to RDF, OWL and SHACL? | Not designed. No import or export yet. |
+
+### Runtime and operations
+
+| # | Question | Working answer |
+|---|---|---|
+| **Q12** | How is a long-running (asynchronous) Action followed to completion? | An executor can answer "accepted", but later status updates are not collected. |
+| **Q13** | Who runs compensation when a later step fails? | The caller. `reversedBy` names the compensating Action; Ontyvia does not run it. |
+| **Q14** | Should a deployment follow the latest releases or pin them? | The examples follow the latest. If a new release cannot be deployed, the last valid set keeps running. Production should pin versions. |
+| **Q15** | When should caching or materialization be added? | Not until measurements show the need. |
+| **Q16** | Direct writes that bypass Actions (note N-1 in the product definition) | Not enforced. Ontyvia's own data providers are read-only. |
+
+### AI engineering
+
+| # | Question | Working answer |
+|---|---|---|
+| **Q17** | Which content may be sent to an external model? | Up to `internal`, with emails, phone and account numbers masked. A local model may see everything. Masking is pattern-based and will miss some personal data, names in particular. |
+| **Q18** | Which model should be the default? | None. An offline pattern matcher stands in so everything runs without a key. Extraction quality with a real model has not been measured. |
+| **Q19** | How is extraction quality measured? | Not yet. It needs a set of documents with an agreed correct ontology. |
+| **Q20** | Can people pause and correct a running agent? | No. A run finishes, and people correct its proposal. |
+
+## 2. Decisions
+
+### Product
+
+| # | Decision |
+|---|---|
+| P1 | The Ontology is the single center. LLM and agent capabilities are required, serve it, and can be switched off at runtime. |
+| P2 | Ontyvia is one of four independent products and depends on none of the others, Datyvia included. |
+| P3 | The prototype includes Banking and Consumer Services, both on an unchanged core. |
+
+### Meta-model (accepted 2026-12-26)
+
+| # | Decision |
+|---|---|
+| D1 | Events are a kind of Object Type, with an occurrence time and immutable instances. |
+| D2 | Relationships are binary and can have properties. Anything richer is an Object Type. |
+| D3 | Reuse is through Interfaces only; Object Types do not inherit from each other. |
+| D4 | Identity links come from an external provider first. Ontyvia can hold them as a fallback: identifiers only. |
+| D5 | Logic uses a small declarative language, with external code for the rest. |
+| D6 | Each precondition states who guarantees it: Ontyvia's check or the executing system. |
+| D7 | Mappings and bindings are separate from the ontology and differ by environment. |
+| D8 | A namespace is published as a whole, as an immutable release. |
+
+### Added while building the prototype
+
+| # | Decision | Reason |
+|---|---|---|
+| D9 | A value that cannot be obtained is *unknown*. It never counts as true, false or empty, and an unknown precondition blocks the Action. | An unavailable source must not look like a passed check. |
+| D10 | `require-approval` adds a condition to a permission; a separate `allow` is still needed. | Otherwise a rule meant to restrict agents would grant them access. |
+| D11 | Approving is its own Policy operation. Only a person other than the requester can approve, and conditions are checked again afterwards. | Separation of duties. |
+| D12 | `restricted` properties need an explicit Policy; reading the type is not enough. Filtering, sorting and grouping by a property need the right to read it. | Those operations would otherwise reveal the values. |
+| D13 | Every invocation carries an idempotency key. If the outcome is unknown, sending the same request again settles it. | Prevents duplicates without distributed transactions. |
+| D14 | Authors cannot review their own proposals, and agents can never review, publish or approve. | Keeps people in charge. |
+| D15 | A quote from a model counts as evidence only if it appears in the source text. | A model must not be able to invent its own evidence. |
+| D16 | Structure is read from data without an LLM. Row values are never sent to a model. | More reliable, and protects data. |
+
+### Technology, for the prototype only
+
+These were picked for quick local testing and do not bind the product.
+
+| Area | Choice |
+|---|---|
+| Language | Python 3.12, FastAPI, Pydantic |
+| Ontyvia's own storage | SQLite |
+| Example data sources | SQLite and DuckDB |
+| Vector search | sqlite-vec, with an offline embedder by default and an optional local neural model |
+| LLM access | Own provider interface, with adapters for Claude and for any OpenAI-compatible server |
+| Web UI | One HTML page without a build step |
