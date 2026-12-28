@@ -1,0 +1,333 @@
+"""Regression tests for the 2026-12-28 architecture review: wrong answers, leaks and unsafe actions."""
+
+import json
+import shutil
+import sqlite3
+
+import duckdb
+import pytest
+import yaml
+
+from ontyvia.ai.agent import OntologyEngineer, RunRequest
+from ontyvia.ai.llm import Capabilities, Gateway, Result, Step, ToolCall
+from ontyvia.ai.offline import OfflineProvider
+from ontyvia.core.registry import Change
+from ontyvia.errors import Conflict
+from ontyvia.grounding.deployment import load_deployment
+
+PERSON, CUSTOMER = "banking.shared.IndividualCustomer", "banking.shared.Customer"
+TXN, CREATE = "banking.shared.Transaction", "banking.risk.CreateRiskCase"
+CASE = {"customer": f"{CUSTOMER}:C-1001", "transactions": [f"{TXN}:T-3001"], "reason": "Review"}
+DISPUTES = RunRequest(namespace="banking.disputes", description="Card disputes", documents=["card_disputes.md"],
+                      assets={"disputes": ["disputes", "merchants"]})
+
+
+def sql(ws, file, *statements):
+    db = sqlite3.connect(ws.data_dir / file)
+    for s in statements:
+        db.execute(s)
+    db.commit()
+    db.close()
+
+
+def remap(ws, tmp_path, edit):
+    """Use a changed copy of the deployment."""
+    project = tmp_path / "project" / "banking"
+    shutil.copytree(ws.project, project)
+    d = yaml.safe_load((project / "deployment.yaml").read_text())
+    edit(d)
+    (project / "deployment.yaml").write_text(yaml.safe_dump(d))
+    ws.project = project
+
+
+def publish(ws, namespace, kind, name, definition):
+    mona, rafael = ws.actor("mona"), ws.actor("rafael")
+    p = ws.registry.propose(mona, "Change", [Change(namespace=namespace, kind=kind, name=name, definition=definition)])
+    ws.registry.submit(mona, p.id)
+    ws.registry.review(rafael, p.id, "approve", "ok")
+    ws.registry.publish(rafael, p.id)
+
+
+# ---------------------------------------------------------------- actions run only as they were requested
+
+def loosen(ws):
+    action = ws.registry.release("banking.risk")[0].action_types["CreateRiskCase"].dump()
+    publish(ws, "banking.risk", "actionType", "CreateRiskCase", action | {"preconditions": []})
+
+
+def test_approval_does_not_carry_over_to_a_changed_action(bank):
+    r = bank.engine.invoke(bank.actor("risk-agent"), CREATE, CASE, "k")
+    loosen(bank)
+    out = bank.engine.decide(bank.actor("marcus"), r["id"], True)
+    assert out["status"] == "blocked" and "changed" in out["message"]
+    assert bank.engine.traverse(bank.actor("olivia"), CASE["customer"], "subjectOf")["total"] == 0
+
+
+def test_approval_does_not_carry_over_to_a_changed_rule(bank):
+    r = bank.engine.invoke(bank.actor("risk-agent"), CREATE, CASE, "k")
+    rule = bank.registry.release("banking.risk")[0].rules["NoOpenCase"].dump()
+    publish(bank, "banking.risk", "rule", "NoOpenCase", rule | {"condition": "CountOpenCases(customer) < 5"})
+    assert bank.engine.decide(bank.actor("marcus"), r["id"], True)["status"] == "blocked"
+
+
+def test_approval_does_not_carry_over_to_a_changed_mapping(bank, tmp_path):
+    r = bank.engine.invoke(bank.actor("risk-agent"), CREATE, CASE, "k")
+
+    def edit(d):
+        next(m for m in d["mappings"] if m["object"] == "banking.risk.RiskCase")["fields"]["reason"] = "case_no"
+
+    remap(bank, tmp_path, edit)
+    bank._engine = None  # a restart
+    assert bank.engine.decide(bank.actor("marcus"), r["id"], True)["status"] == "blocked"
+
+
+def test_approval_survives_an_unrelated_release(bank):
+    r = bank.engine.invoke(bank.actor("risk-agent"), CREATE, CASE, "k")
+    product = bank.registry.release("banking.investment")[0].object_types["Product"].dump()
+    publish(bank, "banking.investment", "objectType", "Product", product | {"description": "Reworded."})
+    assert bank.engine.decide(bank.actor("marcus"), r["id"], True)["status"] == "succeeded"
+
+
+def test_settling_an_unknown_outcome_repeats_the_original_request(bank, monkeypatch):
+    executor, seen = bank.engine.env.executors["risk-system"], []
+
+    def lost(request):
+        seen.append(request.enforce)
+        raise TimeoutError
+
+    monkeypatch.setattr(executor, "execute", lost)
+    assert bank.engine.invoke(bank.actor("olivia"), CREATE, CASE, "k")["status"] == "unknown"
+    loosen(bank)
+    monkeypatch.setattr(bank.engine.env.executors["risk-system"], "execute", lost)
+    bank.engine.invoke(bank.actor("olivia"), CREATE, CASE, "k")
+    assert seen[0] and seen[0] == seen[1]
+
+
+# ---------------------------------------------------------------- restricted values stay hidden
+
+def test_bad_restricted_value_is_not_shown_in_warnings(bank):
+    sql(bank, "core_banking.db", "UPDATE customers SET birth_date='SENTINEL' WHERE cust_no=1001")
+    for who in ("olivia", "marcus", "ada", "risk-agent"):
+        o = bank.engine.get(bank.actor(who), f"{PERSON}:C-1001")
+        assert "SENTINEL" not in json.dumps(o)
+    assert "birthDate" in bank.engine.get(bank.actor("marcus"), f"{PERSON}:C-1001")["unknown"]
+    assert "birthDate" not in json.dumps(bank.engine.get(bank.actor("olivia"), f"{PERSON}:C-1001")["warnings"])
+
+
+# ---------------------------------------------------------------- filters do not lose objects
+
+def test_filter_sees_values_supplied_by_a_second_source(bank, tmp_path):
+    def edit(d):
+        for m in d["mappings"]:
+            if m["source"] == "crm":
+                m["fields"]["country"] = "segment"
+
+    remap(bank, tmp_path, edit)
+    sql(bank, "core_banking.db", "UPDATE customers SET country=NULL WHERE cust_no=1001")
+    olivia = bank.actor("olivia")
+    country = bank.engine.get(olivia, f"{PERSON}:C-1001")["properties"]["country"]
+    found = bank.engine.query(olivia, PERSON, [{"property": "country", "value": country}])["objects"]
+    assert [o["ref"] for o in found] == [f"{PERSON}:C-1001"]
+    ordered = bank.engine.query(olivia, PERSON, order_by=[{"property": "country"}], limit=1)["objects"]
+    assert ordered[0]["ref"] == f"{PERSON}:C-1002"  # ES comes before JP and "affluent"
+
+
+# ---------------------------------------------------------------- ambiguous identity
+
+def duplicate(ws, change):
+    db = duckdb.connect(str(ws.data_dir / "lake.duckdb"))
+    db.execute("CREATE TABLE copy AS SELECT * FROM transactions")
+    db.execute(f"INSERT INTO copy SELECT * {change} FROM transactions WHERE txn_id='T-3001'")
+    db.execute("DROP TABLE transactions")
+    db.execute("ALTER TABLE copy RENAME TO transactions")
+    db.close()
+
+
+def test_contradicting_rows_for_one_key_are_not_resolved_by_chance(bank):
+    duplicate(bank, "REPLACE (999999 AS amount)")
+    olivia, ref = bank.actor("olivia"), f"{TXN}:T-3001"
+    o = bank.engine.get(olivia, ref)
+    assert "amount" in o["unknown"] and o["properties"]["transactionId"] == "T-3001"
+    for call in (lambda: bank.engine.check(olivia, CREATE, CASE), lambda: bank.engine.invoke(olivia, CREATE, CASE, "k")):
+        with pytest.raises(Conflict):
+            call()
+    # A filter that only one of the rows passes must not hide the contradiction.
+    r = bank.engine.query(olivia, TXN, [{"property": "amount", "value": "999999"}])
+    assert (r["objects"], r["indeterminate"]) == ([], 1)
+
+
+def test_paging_with_duplicate_rows_shows_every_object_once(bank):
+    duplicate(bank, "REPLACE (999999 AS amount)")
+    olivia, seen, offset = bank.actor("olivia"), [], 0
+    while True:
+        page = bank.engine.query(olivia, TXN, limit=2, offset=offset)
+        seen += [o["ref"] for o in page["objects"]]
+        offset += 2
+        if not page["hasMore"]:
+            break
+    assert len(seen) == len(set(seen)) == 8
+
+
+def test_identical_duplicate_rows_are_harmless(bank):
+    duplicate(bank, "")
+    assert bank.engine.check(bank.actor("olivia"), CREATE, CASE)["executable"]
+
+
+def test_key_that_exists_as_two_types_is_ambiguous(bank, tmp_path):
+    def edit(d):
+        for m in d["mappings"]:
+            if m["object"].endswith("CorporateCustomer") and m["source"] == "core":
+                del m["filter"]
+
+    remap(bank, tmp_path, edit)
+    with pytest.raises(Conflict):
+        bank.engine.invoke(bank.actor("olivia"), CREATE, CASE, "k")
+
+
+# ---------------------------------------------------------------- what an external model may see
+
+class Spy(OfflineProvider):
+    """An external model that records everything it is sent."""
+
+    capabilities = Capabilities(context_tokens=1000, local=False)
+
+    def __init__(self, extra=None):
+        self.sent, self.extra = [], extra or {}
+
+    def step(self, instructions, transcript, tools):
+        self.sent.append(instructions + json.dumps([[t.text, t.results] for t in transcript], default=str))
+        return super().step(instructions, transcript, tools)
+
+    def structured(self, task, instructions, content, schema):
+        self.sent.append(instructions + "".join(c.text for c in content))
+        data = super().structured(task, instructions, content, schema).data
+        for key, items in self.extra.items():
+            data[key] += items
+        return Result(data, self.model)
+
+
+def engineer(ws, provider):
+    return OntologyEngineer(ws.registry, Gateway(provider, ws.store), ws.index, ws.library, ws.environment(),
+                            load_deployment(ws.project / "deployment.yaml"))
+
+
+def rule(name, condition):
+    return {"name": name, "description": name, "message": name, "quote": "", "condition": condition,
+            "parameters": [{"name": "dispute", "type": "object-ref<Dispute>"}]}
+
+
+def test_agent_steps_are_masked_like_documents(bank):
+    spy = Spy()
+    engineer(bank, spy).run(DISPUTES.model_copy(update={"description": "Ask jane@corp.com"}), bank.actor("mona"))
+    assert spy.sent and not any("jane@corp.com" in s for s in spy.sent)
+
+
+def test_row_values_never_reach_the_model(bank):
+    sql(bank, "disputes.db", "UPDATE disputes SET status='SENTINEL' WHERE rowid=1")
+    spy = Spy({"rules": [rule("IsReady", "dispute.status == 'ready'"), rule("Broken", "dispute.status > 5")]})
+    run = engineer(bank, spy).run(DISPUTES, bank.actor("mona"))
+    assert run["proposal"] and not any("SENTINEL" in s for s in spy.sent)
+
+
+def test_source_errors_do_not_repeat_database_messages(bank):
+    from ontyvia.errors import SourceUnavailable
+
+    with pytest.raises(SourceUnavailable) as e:
+        bank.environment().sources["lake"].query("SELECT CAST('SENTINEL' AS INTEGER)", [])
+    assert "SENTINEL" not in str(e.value)
+
+
+# ---------------------------------------------------------------- discovery
+
+def test_observed_codes_are_not_a_closed_list(bank):
+    p = bank.registry.proposal(bank.engineer().run(DISPUTES, bank.actor("mona"))["proposal"])
+    dispute = next(c for c in p.changes if c.name == "Dispute")
+    assert dispute.definition["properties"]["status"]["type"] == "string"
+    assert any("OPEN" in a and "complete" in a for a in dispute.assumptions)
+
+
+@pytest.mark.parametrize("values,expected", [(["OPEN", "WON", "LOST"], "enum"), (["OPEN"], "string")])
+def test_a_documented_code_list_is_used_if_the_data_agrees(bank, values, expected):
+    documented = {"name": "Dispute", "kind": "entity", "description": "A dispute.", "synonyms": [], "identity": [],
+                  "occurredAt": "", "quote": "", "properties": [
+                      {"name": "status", "type": "enum", "required": True, "values": values, "description": ""}]}
+
+    class Documented(Spy):
+        def structured(self, *a):
+            return Result({"objects": [documented]}, self.model)
+
+    run = engineer(bank, Documented()).run(DISPUTES, bank.actor("mona"))
+    dispute = next(c for c in bank.registry.proposal(run["proposal"]).changes if c.name == "Dispute")
+    assert dispute.definition["properties"]["status"]["type"] == expected
+    assert any("does not list" in q for q in run["openQuestions"]) == (expected == "string")
+
+
+@pytest.mark.parametrize("change,target,expected", [
+    ("updates", "Dispute", {"updates": "Dispute"}),
+    ("updates", "Dispute.status", {"updates": "Dispute", "properties": ["status"]}),
+    ("updates", "banking.disputes.Dispute.status", {"updates": "Dispute", "properties": ["status"]}),
+    ("updates", "banking.shared.Account", {"updates": "banking.shared.Account"}),
+    ("updates", "banking.shared.Account.balance", {"updates": "banking.shared.Account", "properties": ["balance"]}),
+    ("links", "concerns", {"links": "concerns"}),
+    ("links", "Dispute.concerns", {"links": "concerns"}),
+    ("links", "banking.shared.owns", {"links": "banking.shared.owns"}),
+    ("updates", "no.such.Thing", None),
+    ("links", "Dispute.nothing", None),
+])
+def test_effect_targets(bank, change, target, expected):
+    action = {"name": "Change", "description": "Change it.", "quote": "", "preconditions": [],
+              "parameters": [{"name": "dispute", "type": "object-ref<Dispute>"}],
+              "effects": [{"change": change, "target": target}]}
+    run = engineer(bank, Spy({"actions": [action]})).run(DISPUTES, bank.actor("mona"))
+    found = [c.definition["effects"] for c in bank.registry.proposal(run["proposal"]).changes if c.name == "Change"]
+    assert found == ([[expected]] if expected else [])
+
+
+class Script(OfflineProvider):
+    def __init__(self, *calls):
+        self.calls = list(calls)
+
+    def step(self, instructions, transcript, tools):
+        done = sum(len(t.step.calls) for t in transcript if t.step)
+        if done == len(self.calls):
+            return Step("done", [], self.model)
+        return Step("", [ToolCall(str(done), *self.calls[done])], self.model)
+
+
+READ = ("extract_from_document", {"document": "card_disputes.md"})
+ANALYZE = ("analyze_assets", {"source": "disputes", "assets": ["disputes", "merchants"]})
+
+
+@pytest.mark.parametrize("data", [{"source": "core", "assets": []}, {"source": "disputes", "assets": []},
+                                  {"source": "core", "assets": ["customers"]}])
+def test_invalid_asset_requests_fail_cleanly(bank, data):
+    run = engineer(bank, Script(("analyze_assets", data))).run(DISPUTES, bank.actor("mona"))
+    assert run["steps"][0]["failed"] and run["status"] == "ended-without-proposal"
+
+
+def test_repeated_and_overlapping_analysis_changes_nothing(bank):
+    again = ("analyze_assets", {"source": "disputes", "assets": ["disputes", "disputes"]})
+    finish = [("converge", {}), ("create_proposal", {"title": "t"})]
+    results = []
+    for calls in ([READ, ANALYZE], [READ, ANALYZE, again, READ]):
+        run = engineer(bank, Script(*calls, *finish)).run(DISPUTES, bank.actor("mona"))
+        p = bank.registry.proposal(run["proposal"])
+        results.append(([(c.name, c.definition) for c in p.changes], len(bank.registry.evidence(p.id))))
+    assert results[0] == results[1]
+
+
+def test_a_draft_older_than_its_findings_cannot_be_proposed(bank):
+    run = engineer(bank, Script(READ, ANALYZE, ("converge", {}), READ, ("create_proposal", {"title": "t"}))).run(
+        DISPUTES, bank.actor("mona"))
+    assert run["steps"][-1]["failed"] and run["proposal"] is None
+
+
+def test_an_unexpected_error_still_ends_the_run(bank):
+    class Crash(OfflineProvider):
+        def step(self, *_):
+            raise RuntimeError("SENTINEL")
+
+    e = engineer(bank, Crash())
+    run = e.run(DISPUTES, bank.actor("mona"))
+    assert run["status"] == "failed" and "SENTINEL" not in run["summary"]
+    assert e.runs()[0]["status"] == "failed"

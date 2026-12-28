@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import copy
 import json
+import logging
 import uuid
 
 from ontyvia.ai.discovery import Draft, Findings, Library, bottom_up, converge, describe, top_down
@@ -20,6 +21,7 @@ from ontyvia.core.store import now
 from ontyvia.errors import InvalidRequest, OntyviaError
 from ontyvia.grounding.deployment import Deployment, Environment
 
+log = logging.getLogger(__name__)
 PROMPT_VERSION = "agent-1"
 MAX_STEPS = 30
 
@@ -93,6 +95,10 @@ class OntologyEngineer:
                 run |= {"status": "stopped", "summary": f"Stopped after {MAX_STEPS} steps."}
         except OntyviaError as e:
             run |= {"status": "failed", "summary": str(e)}
+        except Exception as e:
+            # A run must never stay "running". The details go to the local log, not to the model or the caller.
+            log.exception("Run %s failed", run["id"])
+            run |= {"status": "failed", "summary": f"Stopped by an internal error ({type(e).__name__})."}
         run |= {"proposal": session.proposal_id, "finishedAt": now()}
         if session.draft:
             run |= {"openQuestions": session.draft.questions, "suggestedMappings": session.draft.mappings,
@@ -116,7 +122,6 @@ class _Session:
     def __init__(self, engineer: OntologyEngineer, request: RunRequest):
         self.e, self.request = engineer, request
         self.findings: dict[str, Findings] = {}
-        self.analyzed: dict[str, set[str]] = {s: set() for s in request.assets}
         self.draft: Draft | None = None
         self.proposal_id: str | None = None
         self.tools = [
@@ -150,16 +155,25 @@ class _Session:
         catalog = self.e.registry.catalog()
         known = [describe(q, catalog) for k in ("interface", "objectType") for q in catalog.elements[k]]
         found = top_down(self.e.gateway, self.e.actor.id, self.e.library.get(document), known)
-        self.findings[f"document:{document}"] = found
+        self._keep(f"document:{document}", found)
         return self._summary(found)
 
     def analyze_assets(self, source: str, assets: list[str]):
-        if not set(assets) <= set(self.request.assets.get(source, [])):
-            raise InvalidRequest("These assets are not part of this request")
-        found = bottom_up(self.e.env, source, assets, self.e.registry.catalog(), self.e.deployment)
-        self.findings[f"source:{source}:{','.join(sorted(assets))}"] = found
-        self.analyzed[source] |= set(assets)
-        return self._summary(found)
+        requested = self.request.assets.get(source, [])
+        if not assets or not set(assets) <= set(requested):
+            raise InvalidRequest("Name at least one asset, and only assets that are part of this request")
+        catalog, out = self.e.registry.catalog(), Findings()
+        for asset in dict.fromkeys(assets):
+            found = bottom_up(self.e.env, source, [asset], catalog, self.e.deployment)
+            self._keep(f"asset:{source}.{asset}", found)
+            out.items += found.items
+            out.questions += found.questions
+        return self._summary(out)
+
+    def _keep(self, origin: str, found: Findings):
+        """One entry per input, so reading something twice changes nothing. A draft made before is out of date."""
+        self.findings[origin] = found
+        self.draft = None
 
     @staticmethod
     def _summary(found: Findings):
@@ -172,7 +186,8 @@ class _Session:
             raise InvalidRequest("Nothing has been extracted or analyzed yet")
         # What the requester named must be read; a model may not decide to skip it.
         missing = [d for d in self.request.documents if f"document:{d}" not in self.findings]
-        missing += [f"{s}.{a}" for s, names in self.request.assets.items() for a in names if a not in self.analyzed[s]]
+        missing += [f"{s}.{a}" for s, names in self.request.assets.items() for a in names 
+                    if f"asset:{s}.{a}" not in self.findings]
         if missing:
             raise InvalidRequest(f"Not read yet: {', '.join(missing)}. Extract or analyze these first")
         # Work on copies so that converging again starts from the original findings.

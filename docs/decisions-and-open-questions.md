@@ -83,9 +83,13 @@ Each has a working answer, so nothing is blocked. The ones worth settling first 
 | D13 | Every invocation carries an idempotency key. If the outcome is unknown, sending the same request again settles it. | Prevents duplicates without distributed transactions. |
 | D14 | Authors cannot review their own proposals, and agents can never review, publish or approve. | Keeps people in charge. |
 | D15 | A quote from a model counts as evidence only if it appears in the source text. | A model must not be able to invent its own evidence. |
-| D16 | Structure is read from data without an LLM. Row values are never sent to a model. | More reliable, and protects data. |
+| D16 | Structure is read from data without an LLM. Row values are never sent to a model; until 2026-12-28 a validation message could contain one. Counts, table names and column names are sent. | More reliable, and protects data. |
 | D17 | Extraction asks for cardinality as "targets for one source" and "sources for one target", and shows the model the properties of existing concepts. | With the earlier wording, a real model reversed cardinalities in five of seven runs, and no rule or action was valid. |
 | D18 | The agent cannot converge until everything the requester named has been read. | A real model skipped the database in some runs. |
+| D19 | An approval covers the action exactly as it was requested. If the action, a definition it depends on, or its mapping changes first, it must be requested again. Unrelated releases do not matter. | An approver must not authorize something they have not seen. |
+| D20 | Contradicting rows for one business key make the object ambiguous: its other properties are unknown and no Action can take it as input. Exact copies of a row are harmless. | Picking a row would be a guess. |
+| D21 | Codes observed in data become a string plus an assumption. A closed list needs a document or a reviewer. | What occurs in a sample is not everything that is allowed. |
+| D22 | Everything Ontyvia adds to a model call is masked, including instructions and tool results. Warnings and errors never repeat source values, and people see only warnings about data they can read. | Messages were a way around the permissions. |
 
 ### Technology, for the prototype only
 

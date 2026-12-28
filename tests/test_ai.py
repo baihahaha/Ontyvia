@@ -332,22 +332,8 @@ def test_agent_cannot_skip_what_was_requested(bank):
     assert "merchants" not in last["result"]["message"]
 
 
-def test_effect_targets_accept_paths():
-    from ontyvia.ai.discovery import CandidateEffect, _effect_target
-
-    cases = {("updates", "Dispute.status"): "Dispute", ("links", "Dispute.concerns"): "concerns",
-             ("creates", "Dispute"): "Dispute", ("links", "concerns"): "concerns"}
-    assert {k: _effect_target(CandidateEffect(change=k[0], target=k[1])) for k in cases} == cases
-
-
 def test_existing_concepts_are_described_with_their_members(bank):
     from ontyvia.ai.discovery import describe
 
     text = describe("banking.shared.Transaction", bank.registry.catalog())
     assert "bookedAt: timestamp" in text and "amount: decimal" in text and "containedIn" in text
-
-
-def test_code_values_from_few_rows_are_an_assumption(bank):
-    p = bank.registry.proposal(bank.engineer().run(DISPUTES, bank.actor("mona"))["proposal"])
-    dispute = next(c for c in p.changes if c.name == "Dispute")
-    assert any("only 3 rows" in a for a in dispute.assumptions)

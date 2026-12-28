@@ -11,7 +11,7 @@ import json
 import os
 import re
 from abc import ABC, abstractmethod
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 import httpx
@@ -124,20 +124,29 @@ class Gateway:
     def structured(self, actor: str, task: str, prompt_version: str, instructions: str, content: list[Content],
                    schema: dict) -> Result:
         prepared = [self._admit(c) for c in content]
-        result = self.provider.structured(task, instructions, prepared, schema)
+        result = self.provider.structured(task, self._mask(instructions), prepared, schema)
         self._record(actor, task, prompt_version, result.model, result.usage, prepared)
         return result
 
     def step(self, actor: str, prompt_version: str, instructions: str, transcript: list[Turn], tools: list[Tool]) -> Step:
-        step = self.provider.step(instructions, transcript, tools)
-        self._record(actor, "agent-step", prompt_version, step.model, step.usage, [])
+        # The model's own turns go back unchanged; everything Ontyvia adds is treated like a document.
+        sent = [t if t.role == "assistant" else replace(
+            t, text=self._mask(t.text), results=[r | {"content": self._mask(r["content"])} for r in t.results or []])
+            for t in transcript]
+        step = self.provider.step(self._mask(instructions), sent, tools)
+        added = [Content(r["content"], f"tool:{r['name']}") for r in sent[-1].results or []] or [
+            Content(sent[-1].text, "request")]
+        self._record(actor, "agent-step", prompt_version, step.model, step.usage, added)
         return step
+
+    def _mask(self, text: str) -> str:
+        return text if self.provider.capabilities.local else mask(text)
 
     def _admit(self, c: Content) -> Content:
         if CLASSIFICATIONS.index(c.classification) > CLASSIFICATIONS.index(self.max_classification):
             raise ContentNotAllowed(f"{c.source} is {c.classification}; {self.provider.model} may receive content up to "
                                     f"{self.max_classification}")
-        return c if self.provider.capabilities.local else Content(mask(c.text), c.source, c.classification)
+        return Content(self._mask(c.text), c.source, c.classification)
 
     def _record(self, actor, task, prompt_version, model, usage, content):
         self.store.audit(actor, "llm.call", task, model=model, promptVersion=prompt_version, usage=usage, content=[

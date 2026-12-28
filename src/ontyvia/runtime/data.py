@@ -59,6 +59,13 @@ class Link:
     properties: dict[str, Any]
 
 
+@dataclass(frozen=True)
+class Warning:
+    message: str
+    types: tuple[str, ...] = ()
+    prop: str | None = None
+
+
 def convert(raw, prop: Property, mapping: FieldMapping | None = None):
     if raw is None:
         return None
@@ -114,11 +121,15 @@ class ReadSession:
         self.plane, self.catalog = plane, plane.catalog
         self.cache: dict[Ref, Record | None] = {}
         self.unreachable: set[Ref] = set()
-        self.warnings: list[str] = []
+        self.ambiguous: set[tuple[str, tuple]] = set()  # (type or interface, key) that no single row or type answers
+        self.warnings: list[Warning] = []
 
-    def warn(self, message):
-        if message not in self.warnings:
-            self.warnings.append(message)
+    def warn(self, message, *types, prop=None):
+        """`types` and `prop` say what the message is about, so the engine can hide it from those who may not read that.
+        Messages never contain values read from a source."""
+        w = Warning(message, types, prop)
+        if w not in self.warnings:
+            self.warnings.append(w)
 
     # ------------------------------------------------------------ keys
 
@@ -171,25 +182,36 @@ class ReadSession:
             provider, rows = self.plane.env.sources[primary.source], []
             for conditions in self._key_conditions(primary.identity, [r.key for r in wanted], identity):
                 rows += provider.fetch(primary.asset, self._columns(primary), conditions + self._constant(primary))
-            self._records(object_type, rows)
+            self._records(object_type, rows, complete=True)
             for r in wanted:
                 self.cache.setdefault(r, None)
         return {r: self.cache[r] for r in refs}
 
-    def _records(self, object_type: str, rows: list[dict]) -> list[Record]:
-        """Build records from primary rows, then add what the other mappings supply."""
+    def _unique(self, m: ObjectMapping) -> bool:
+        """Whether the source itself guarantees one row per business key."""
+        asset = self.plane.env.sources[m.source].asset(m.asset)
+        key = {c.name for c in asset.columns if c.primary_key}
+        return m.identity.method != "linked" and bool(key) and key <= set(m.identity.columns)
+
+    def _records(self, object_type: str, rows: list[dict], complete=False) -> list[Record]:
+        """Build records from primary rows, then add what the other mappings supply.
+
+        `complete` says that `rows` holds every row of these keys. Otherwise a filter or limit may have
+        hidden a second row for the same key, so the keys are read again unless the source rules that out.
+        """
         primary, *others = self.plane.mappings[object_type]
         identity = self.catalog.get("objectType", object_type).identity
         props = self.catalog.properties(object_type)
         keys = self._key_from_rows(primary.identity, rows, identity)
+        found = {k: row for k, row in reversed(list(zip(keys, rows))) if k is not None}
+        contradicting = self._contradicting(primary, identity, keys, rows, complete)
         records, seen = [], set()
-        for key, row in zip(keys, rows):
+        for key in keys:
             if key is None:
-                self.warn(f"{primary.source}.{primary.asset} has rows without a confirmed business key")
+                self.warn(f"{primary.source}.{primary.asset} has rows without a confirmed business key", object_type)
                 continue
-            ref = Ref(object_type, key)
+            ref, row = Ref(object_type, key), found[key]
             if ref in seen:
-                self.warn(f"{ref} appears more than once in {primary.source}.{primary.asset}")
                 continue
             seen.add(ref)
             record = Record(ref, {n: None for n, p in props.items() if not p.derived})
@@ -198,13 +220,37 @@ class ReadSession:
                 record.provenance[name] = {"source": primary.source, "asset": primary.asset,
                                            "field": ", ".join(primary.identity.columns),
                                            "method": primary.identity.method}
-            self._fill(record, primary, row, props)
+            if key in contradicting:
+                self.ambiguous.add((object_type, key))
+                self.warn(f"{ref} has contradicting rows in {primary.source}.{primary.asset}", object_type)
+                for name in record.values.keys() - set(identity):
+                    record.values[name] = UNKNOWN
+                    record.provenance[name] = {"source": primary.source, "asset": primary.asset,
+                                               "unknown": "ambiguous identity"}
+            else:
+                self._fill(record, primary, row, props)
             records.append(record)
         for m in others:
-            self._enrich(records, m, props, identity)
+            self._enrich([r for r in records if r.ref.key not in contradicting], m, props, identity)
         for r in records:
             self.cache[r.ref] = r
         return records
+
+    def _contradicting(self, m: ObjectMapping, identity, keys, rows, complete) -> set[tuple]:
+        """Keys whose rows differ. Exact copies of a row say the same thing and do no harm."""
+        if self._unique(m):
+            return set()
+        known = list(dict.fromkeys(k for k in keys if k is not None))
+        if not complete and known:
+            rows = []
+            for conditions in self._key_conditions(m.identity, known, identity):
+                rows += self.plane.env.sources[m.source].fetch(m.asset, self._columns(m), conditions + self._constant(m))
+            keys = self._key_from_rows(m.identity, rows, identity)
+        first, out = {}, set()
+        for key, row in zip(keys, rows):
+            if first.setdefault(key, row) != row:
+                out.add(key)
+        return out - {None}
 
     def _fill(self, record: Record, m: ObjectMapping, row: dict, props):
         for name in m.fields:
@@ -213,9 +259,10 @@ class ReadSession:
             f = m.field(name)
             try:
                 record.values[name] = convert(row[f.column], props[name], f)
-            except (ValueError, TypeError, InvalidOperation) as e:
+            except (ValueError, TypeError, InvalidOperation):
                 record.values[name] = UNKNOWN
-                self.warn(f"{record.ref} {name}: {e} (from {m.source}.{m.asset}.{f.column})")
+                self.warn(f"{record.ref} {name}: the value in {m.source}.{m.asset}.{f.column} is not a valid "
+                          f"{props[name].type}", record.ref.type, prop=name)
             record.provenance[name] = {"source": m.source, "asset": m.asset, "field": f.column}
 
     def _enrich(self, records, m: ObjectMapping, props, identity):
@@ -245,7 +292,7 @@ class ReadSession:
         for r in records:
             found = by_key.get(r.ref.key, [])
             if len(found) > 1:
-                self.warn(f"{r.ref} matches {len(found)} rows in {m.source}.{m.asset}")
+                self.warn(f"{r.ref} matches {len(found)} rows in {m.source}.{m.asset}", r.ref.type)
                 unknown(r, "ambiguous match")
             elif found:
                 self._fill(r, m, found[0], props)
@@ -259,14 +306,16 @@ class ReadSession:
         """Records matching the conditions that can be pushed down, and whether paging was applied too."""
         if not self.plane.mappings.get(object_type):
             raise InvalidRequest(f"{object_type} has no mapping in this deployment")
-        m = self.plane.mappings[object_type][0]
+        m, *others = self.plane.mappings[object_type]
+        shared = {n for o in others for n in o.fields}
         provider = self.plane.env.sources[m.source]
         props = self.catalog.properties(object_type)
 
         def pushable(name, ordering=False):
             f = m.field(name)
             p = props[name]
-            if not f or p.many or p.type not in PUSHABLE or p.derived:
+            # Another source fills in what this one leaves empty, so this one alone cannot decide.
+            if not f or name in shared or p.many or p.type not in PUSHABLE or p.derived:
                 return None
             column = provider.asset(m.asset).column(f.column)
             textual = bool(re.search("CHAR|TEXT|STRING", column.type)) if column else True
@@ -289,10 +338,15 @@ class ReadSession:
         order = [(pushable(n, True), desc) for n, desc in order_by]
         paged = (complete and limit is not None and m.identity.method != "linked" and all(f for f, _ in order))
         tie = [(c, False) for c in m.identity.columns]
-        if paged and not any(c.op == "in" and len(c.value) > 500 for c in conditions):
+        # Where keys may repeat, a page of rows is a page of objects only if no key repeats up to its end,
+        # so everything before it is read as well.
+        skip = 0 if self._unique(m) else offset
+        if paged and skip + limit <= SCAN_LIMIT and not any(c.op == "in" and len(c.value) > 500 for c in conditions):
             rows = provider.fetch(m.asset, self._columns(m), conditions,
-                                  [(f.column, d) for f, d in order] + tie, limit, offset)
-            return self._records(object_type, rows), True
+                                  [(f.column, d) for f, d in order] + tie, limit + skip, offset - skip)
+            records = self._records(object_type, rows)
+            if len(records) == len(rows) and not any((object_type, r.ref.key) in self.ambiguous for r in records):
+                return records[skip:], True
         rows = provider.fetch(m.asset, self._columns(m), conditions, tie, SCAN_LIMIT + 1)
         if len(rows) > SCAN_LIMIT:
             raise QueryTooBroad(f"More than {SCAN_LIMIT} {object_type} objects would have to be read. "
@@ -318,11 +372,12 @@ class ReadSession:
                 continue
             for ref, record in found.items():
                 if record and ref.key in out:
-                    self.warn(f"{declared} {ref.key[0]} exists as more than one type")
+                    self.warn(f"{Ref(declared, ref.key)} exists as more than one type", ref.type, out[ref.key].type)
+                    self.ambiguous.add((declared, ref.key))
                     complete = False
                 elif record:
                     out[ref.key] = ref
-        return out, complete
+        return {k: r for k, r in out.items() if (declared, k) not in self.ambiguous}, complete
 
     def traverse(self, refs: list[Ref], owner: str, name: str) -> tuple[list[Link], bool]:
         entries = self.catalog.traversals(owner).get(name)
@@ -381,7 +436,8 @@ class ReadSession:
                 target = targets.get(far_key)
                 if not target or (exists is not None and exists[target] is None):
                     if found_all:
-                        self.warn(f"{q}: {far_key[0]} is referenced in {m.source}.{m.asset} but does not exist")
+                        self.warn(f"{q}: {far_key[0]} is referenced in {m.source}.{m.asset} but does not exist",
+                                  *self.catalog.concrete_types(target_type))
                     continue
                 values = {}
                 for prop, f in m.fields.items():

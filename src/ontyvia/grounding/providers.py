@@ -161,7 +161,7 @@ class SqliteProvider(SqlProvider):
         try:
             return [dict(r) for r in db.execute(sql, args).fetchall()]
         except sqlite3.Error as e:
-            raise SourceUnavailable(f"Source {Path(self.path).name} failed: {e}") from e
+            raise SourceUnavailable(f"Source {Path(self.path).name} could not answer the query") from e
         finally:
             db.close()
 
@@ -196,7 +196,7 @@ class DuckDbProvider(SqlProvider):
                     names = [d[0] for d in cursor.description]
                     return [dict(zip(names, r)) for r in cursor.fetchall()]
             except duckdb.Error as e:
-                raise SourceUnavailable(f"Source {Path(self.path).name} failed: {e}") from e
+                raise SourceUnavailable(f"Source {Path(self.path).name} could not answer the query") from e
 
     def introspect(self):
         cols = self.query("SELECT table_name, column_name, data_type, is_nullable FROM information_schema.columns "

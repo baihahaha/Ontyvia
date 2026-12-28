@@ -111,6 +111,17 @@ class Engine:
         self.data = DataPlane(catalog, deployment, env, links)
         self.policy = PolicyEngine(catalog)
 
+    def _warnings(self, ctx: Context, actor: Actor) -> list[str]:
+        """What the actor may know about problems. Rules read more than the caller can see."""
+        def visible(w):
+            return all(self.policy.can_read_type(actor, t) for t in w.types) and (
+                not w.prop or all(self.policy.can_read_property(actor, t, w.prop) for t in w.types))
+
+        shown = [w.message for w in ctx.session.warnings if visible(w)]
+        if len(shown) < len(ctx.session.warnings):
+            shown.append("There are problems with data that you cannot read")
+        return shown
+
     # ------------------------------------------------------------ parsing input
 
     def _type(self, name: str) -> str:
@@ -125,6 +136,8 @@ class Engine:
         if ref.type in self.catalog.elements["interface"]:
             found, complete = ctx.session.concrete(ref.type, [ref.key])
             if ref.key not in found:
+                if (ref.type, ref.key) in ctx.session.ambiguous:
+                    raise Conflict(f"{ref} exists as more than one type")
                 if not complete:
                     raise SourceUnavailable(f"{ref} could not be looked up")
                 raise NotFound(f"{ref} does not exist")
@@ -211,7 +224,7 @@ class Engine:
         rules = self.catalog.get("objectType", resolved.type).constraints
         view["constraints"] = [self._rule(ctx, self.catalog.qualify(r, self.catalog.namespace_of(resolved.type), "rule"),
                                           [resolved]) for r in rules]
-        view["warnings"] = ctx.session.warnings
+        view["warnings"] = self._warnings(ctx, actor)
         return view
 
     def _conditions(self, actor, object_type, where) -> list[tuple[str, str, Any]]:
@@ -299,7 +312,7 @@ class Engine:
         refs, indeterminate, paged = self._select(ctx, actor, object_type, where, order_by, limit + 1, offset)
         page = refs if paged else refs[offset:offset + limit + 1]
         out = {"objects": [self._view(ctx, actor, r) for r in page[:limit]], "hasMore": len(page) > limit,
-               "warnings": ctx.session.warnings}
+               "warnings": self._warnings(ctx, actor)}
         if not paged:
             out["total"] = len(refs)
         if indeterminate:
@@ -344,7 +357,7 @@ class Engine:
                                      else Decimal(sum(values)) / len(values) if f == "avg"
                                      else min(values) if f == "min" else max(values))
             rows.append(row)
-        return {"rows": rows, "indeterminate": indeterminate, "warnings": ctx.session.warnings}
+        return {"rows": rows, "indeterminate": indeterminate, "warnings": self._warnings(ctx, actor)}
 
     def traverse(self, actor: Actor, ref: str, name: str, limit=100) -> dict:
         ctx = Context(self)
@@ -364,7 +377,7 @@ class Engine:
             ctx.session.warn("Some linked objects are not shown because you cannot read their type")
         return {"links": [{"object": self._view(ctx, actor, x.target),
                            "properties": {k: to_json(v) for k, v in x.properties.items()}} for x in visible[:limit]],
-                "total": len(visible), "complete": complete, "warnings": ctx.session.warnings}
+                "total": len(visible), "complete": complete, "warnings": self._warnings(ctx, actor)}
 
     # ------------------------------------------------------------ logic
 
@@ -391,7 +404,7 @@ class Engine:
             raise Forbidden("You cannot read everything this rule uses")
         ctx = Context(self)
         args = self._arguments(ctx, actor, rule, definition.parameters, dict.fromkeys(definition.parameters, True), params)
-        return self._rule(ctx, rule, list(args.values())) | {"warnings": ctx.session.warnings}
+        return self._rule(ctx, rule, list(args.values())) | {"warnings": self._warnings(ctx, actor)}
 
     def call_function(self, actor: Actor, function: str, params: dict) -> dict:
         f = self.catalog.get("function", function)
@@ -405,7 +418,7 @@ class Engine:
         if decision.effect != "allow":
             raise Forbidden(f"You cannot call {function}: {decision.reason}")
         value = ctx.call(function, list(args.values()))
-        return {"value": to_json(value), "unknown": value is UNKNOWN, "warnings": ctx.session.warnings}
+        return {"value": to_json(value), "unknown": value is UNKNOWN, "warnings": self._warnings(ctx, actor)}
 
     # ------------------------------------------------------------ actions
 
@@ -417,8 +430,35 @@ class Engine:
 
     def _prepare(self, ctx, actor, action, raw):
         definition = self._action(action)
-        return definition, self._arguments(ctx, actor, action, definition.parameters,
-                                           {n: p.required for n, p in definition.parameters.items()}, raw)
+        args = self._arguments(ctx, actor, action, definition.parameters,
+                               {n: p.required for n, p in definition.parameters.items()}, raw)
+        for value in args.values():
+            for ref in value if isinstance(value, Items) else [value]:
+                if isinstance(ref, Ref) and (ref.type, ref.key) in ctx.session.ambiguous:
+                    raise Conflict(f"{ref} has contradicting rows in its source, so no action can use it")
+        return definition, args
+
+    def contract(self, action: str) -> str:
+        """Fingerprint of everything that decides what an action does: the definitions it depends on,
+        and how they are mapped and bound here."""
+        c, seen, queue = self.catalog, {}, [action]
+        while queue:
+            q = queue.pop()
+            kind = next((k for k, items in c.elements.items() if q in items), None)
+            if not kind:  # Type.property
+                q = q.rpartition(".")[0]
+                kind = next((k for k, items in c.elements.items() if q in items), None)
+            if not kind or q in seen:
+                continue
+            seen[q] = c.elements[kind][q].dump()
+            queue += c.dependencies(kind, q)
+            if kind == "interface":
+                queue += c.concrete_types(q)
+        d = self.deployment
+        grounding = [m.model_dump(mode="json") for m in d.mappings if m.object in seen]
+        grounding += [m.model_dump(mode="json") for m in d.relationships if m.relationship in seen]
+        bound = {k: v for k, v in {**d.functions, **d.actions}.items() if k in seen}
+        return hashlib.sha256(json.dumps([seen, grounding, bound], sort_keys=True, default=str).encode()).hexdigest()
 
     def _preconditions(self, ctx: Context, action: str, args: dict) -> list[dict]:
         results = []
@@ -442,7 +482,7 @@ class Engine:
         results = self._preconditions(ctx, action, args)
         return {"decision": decision.effect, "policies": decision.policies, "preconditions": results,
                 "executable": not self._blocking(results), "effects": [e.dump() for e in definition.effects],
-                "warnings": ctx.session.warnings}
+                "warnings": self._warnings(ctx, actor)}
 
     def invoke(self, actor: Actor, action: str, params: dict, idempotency_key: str) -> dict:
         if not idempotency_key or len(idempotency_key) > 200:
@@ -469,8 +509,10 @@ class Engine:
         results = self._preconditions(ctx, action, args)
         body = {"id": f"I-{uuid.uuid4().hex[:10]}", "action": action, "actor": actor.dump(), "parameters": params,
                 "idempotencyKey": idempotency_key, "policies": decision.policies, "preconditions": results,
-                "warnings": ctx.session.warnings, "createdAt": now(), "status": "executing",
-                "release": self.deployment.releases[self.catalog.namespace_of(action)]}
+                "warnings": self._warnings(ctx, actor), "createdAt": now(), "status": "executing",
+                "release": self.deployment.releases[self.catalog.namespace_of(action)],
+                "contract": self.contract(action),
+                "enforce": [p.rule for p in definition.preconditions if p.enforcement == "executor"]}
         if self._blocking(results):
             body["status"] = "blocked"
         elif decision.effect == "require-approval":
@@ -508,7 +550,8 @@ class Engine:
                 raise Conflict(f"Invocation {body['id']} is already being processed")
         action = body["action"]
         definition = self.catalog.get("actionType", action)
-        enforce = [p.rule for p in definition.preconditions if p.enforcement == "executor"]
+        # As recorded with the request: repeating it later must ask for the same thing.
+        enforce = body.get("enforce", [p.rule for p in definition.preconditions if p.enforcement == "executor"])
         request = ExecutionRequest(body["id"], action, args, body["actor"]["id"],
                                    f"{body['actor']['id']}:{body['idempotencyKey']}", enforce)
         try:
@@ -556,6 +599,9 @@ class Engine:
         if not approve:
             return body
         try:
+            if body.get("contract") != self.contract(body["action"]):
+                raise Conflict("The action, or something it depends on, has changed since this was requested. "
+                               "Send a new request.")
             ctx = Context(self)
             _, args = self._prepare(ctx, requester, body["action"], body["parameters"])
             denied = self.policy.invoke(requester, body["action"], args, ctx.evaluator).effect == "deny"

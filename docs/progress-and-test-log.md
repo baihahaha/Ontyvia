@@ -17,6 +17,32 @@ What has been built, how it was tested, and what remains untested. The reasons b
 
 ## 2. What was done
 
+### 2026-12-28: fixes after an external architecture review
+
+An external review listed 16 findings. The ones below were reproduced first and are now covered by tests in `tests/test_safety.py`. The IDs are the review's.
+
+| ID | Fixed |
+|---|---|
+| C4 | An approval no longer applies to an Action that changed after it was requested (D19) |
+| N3, C5 | Row values and unmasked personal data no longer reach an external model through agent steps (D22) |
+| C2 | Warnings no longer reveal restricted values (D22) |
+| C1 | Filters and sorting no longer miss objects when two sources supply the same property |
+| C3 | Contradicting duplicate keys block Actions (D20) |
+| N1 | Fully qualified names in Action effects are resolved correctly |
+| N2 | Observed codes no longer become a closed list (D21) |
+| N5 | Invalid agent requests fail cleanly, a run always ends with a status, and an outdated draft cannot be proposed |
+
+Still open:
+
+| ID | Finding |
+|---|---|
+| C6 | Evidence still counts as support after the definition it backed has changed |
+| C7 | A "to-one" relationship with several targets uses the first one |
+| C8 | Mapping changes take effect only after a restart |
+| C9 | Outputs and statuses returned by an Action's executor are not fully checked |
+| C10 | The AI modules are loaded, and sqlite-vec is required, even when AI is not used |
+| N4 | The model receives all existing Object Types, which will not scale to a large ontology |
+
 ### 2026-12-28: first test with a real model
 
 - Tested discovery with Claude Haiku 5.5 and improved the extraction instructions from the results (D17).
@@ -34,13 +60,14 @@ What has been built, how it was tested, and what remains untested. The reasons b
 
 ## 3. Automated tests
 
-**Last run 2026-12-28: 135 passed, 0 failed.** The code style check (Ruff) also passes. These tests use no real model and need no key.
+**Last run 2026-12-28: 166 passed, 0 failed.** The code style check (Ruff) also passes. These tests use no real model and need no key.
 
 | Suite | Passed | Covers |
 |---|---|---|
 | `tests/test_core.py` | 62 | Expression language, validation, compatibility, review and publishing, rollback, history that cannot be rewritten, core without any AI module |
 | `tests/test_runtime.py` | 49 | Objects across sources, filters, unknown values when a source is down, permissions, Actions, approval, duplicate and concurrent requests, recovery, the consumer example |
-| `tests/test_ai.py` | 24 | Discovery, evidence checks, blocking and masking of content, model adapters against simulated responses, vector search, HTTP API |
+| `tests/test_ai.py` | 22 | Discovery, evidence checks, blocking and masking of content, model adapters against simulated responses, vector search, HTTP API |
+| `tests/test_safety.py` | 33 | Approval after changes, hidden values, filters across sources, duplicate keys, what a model may see, invalid agent requests |
 
 Run them with `uv run --all-extras pytest`.
 
@@ -59,7 +86,8 @@ Input: one short document and two small tables about card disputes. The document
 - In the sixth run, one rule and the Action that depends on it were left out.
 - Relationships were also correct in three runs on the sanctions policy, which was not used to improve the instructions.
 - The confidential case note was blocked before anything was sent.
-- Cost: 0.07 USD for all runs, about half a cent per agent run.
+- After the review fixes, three more runs gave the same quality: cardinalities and the conflict were right in all three, and all rules and Actions were valid in two.
+- Cost: 0.08 USD for all runs, about half a cent per agent run.
 
 ### Prototype, 2026-12-26
 

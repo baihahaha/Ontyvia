@@ -190,6 +190,7 @@ class Finding:
     evidence: list[Evidence]
     origin: Literal["top-down", "bottom-up"]
     assumptions: list[str] = field(default_factory=list)
+    observed: dict[str, list[str]] = field(default_factory=dict)  # codes seen in the data; for reviewers, not models
 
 
 @dataclass
@@ -228,12 +229,6 @@ def squash(text: str) -> str:
 
 
 # ---------------------------------------------------------------- top-down
-
-def _effect_target(effect: CandidateEffect) -> str:
-    """Accept a path such as Order.status or Order.placedBy: the object or the relationship is what counts."""
-    first, _, last = effect.target.partition(".")
-    return last if last and effect.change in ("links", "unlinks") else first
-
 
 def describe(name: str, catalog: Catalog) -> str:
     """One existing concept as a model needs to see it to refer to it correctly."""
@@ -296,7 +291,7 @@ def top_down(gateway: Gateway, actor: str, document: Document, known: list[str])
         add("actionType", pascal(a.name), {
             "description": a.description, "parameters": {camel(p.name): {"type": p.type} for p in a.parameters},
             "preconditions": [{"rule": pascal(p)} for p in a.preconditions],
-            "effects": [{e.change: _effect_target(e)} for e in a.effects]}, a.quote)
+            "effects": [{e.change: e.target} for e in a.effects]}, a.quote)
     return out
 
 
@@ -330,7 +325,7 @@ def bottom_up(env: Environment, source: str, assets: list[str], catalog: Catalog
             return Evidence(element=element, field=field_name, source_kind=kind, source=f"{source}.{asset_name}",
                             locator=locator, excerpt=excerpt, produced_by="schema-analysis/1")
 
-        properties, fields, links, assumptions = {}, {}, [], []
+        properties, fields, links, assumptions, observed = {}, {}, [], [], {}
         evidence = [schema(type_name, name, f"table {name}: {', '.join(f'{c.name} {c.type}' for c in asset.columns)}")]
         for c in asset.columns:
             target = _existing_key(provider, name, c, catalog, deployment, env) if c.name not in keys else None
@@ -343,9 +338,10 @@ def bottom_up(env: Environment, source: str, assets: list[str], catalog: Catalog
                 p["required"] = True
             if p["type"] == "string" and CODE_COLUMN.search(c.name) and rows and profile[c.name]["distinct"] <= 12:
                 values = sorted({str(r[c.name]) for r in provider.fetch(name, [c.name]) if r[c.name] is not None})
-                p |= {"type": "enum", "values": values}
-                if rows < 100:
-                    assumptions.append(f"The values of {prop} come from only {rows} rows; others may exist")
+                # What occurs is not what is allowed: a new code must not become an error.
+                observed[prop] = values
+                assumptions.append(f"{prop} looks like a code. {rows} rows contain {', '.join(values)}. Make it an "
+                                   "enumeration only if someone confirms that the list is complete")
                 evidence.append(schema(type_name, c.name, f"{len(values)} distinct codes in {rows} rows: "
                                        f"{', '.join(values)}", f"properties.{prop}", "profile"))
             if re.search(r"(_at|_on|date|time)$", c.name) and p["type"] == "string":
@@ -362,7 +358,7 @@ def bottom_up(env: Environment, source: str, assets: list[str], catalog: Catalog
                                  "Which attribute identifies it in the business?")
         out.items.append(Finding("objectType", type_name, {
             "identity": [camel(expand(k)) for k in keys], "properties": properties}, evidence, "bottom-up",
-            assumptions))
+            assumptions, observed))
         out.mappings[type_name] = {
             "source": source, "asset": name, "identity": {"fields": {camel(expand(k)): k for k in keys}},
             "fields": {p: c for p, c in fields.items() if c not in keys}}
@@ -506,6 +502,7 @@ def converge(namespace: str, description: str, sets: list[Findings], catalog: Ca
     for kind in ("rule", "actionType"):
         for f in (f for s in sets for f in s.of(kind)):
             _rename_types(f.definition, resolve)
+            _resolve_effects(f.definition, namespace, objects, {r.name for r in relationships.values()}, resolve, catalog)
             emit(kind, f)
 
     changes, dropped = _keep_valid(namespace, existing_ns, changes, catalog, questions)
@@ -562,8 +559,18 @@ def _merge_object(base: Finding, other: Finding, questions: list[str]):
             a["properties"][name] = p | {"required": False}
             base.assumptions.append(f"{name} is mentioned in a document but no data for it was found")
             questions.append(f"{base.name}.{name}: where is this recorded? No column was found for it.")
-        elif p.get("description"):
-            a["properties"][twin].setdefault("description", p["description"])
+            continue
+        mine_p = a["properties"][twin]
+        if p.get("description"):
+            mine_p.setdefault("description", p["description"])
+        if p.get("type") == "enum" and p.get("values") and mine_p["type"] == "string":
+            extra = set(base.observed.get(twin, [])) - set(p["values"])
+            if extra:
+                questions.append(f"{base.name}.{twin}: the data contains {len(extra)} code(s) that the document does not "
+                                 "list. Which list is right?")
+            else:
+                mine_p |= {"type": "enum", "values": p["values"]}
+                base.assumptions = [x for x in base.assumptions if not x.startswith(f"{twin} looks like a code")]
     base.evidence += other.evidence
 
 
@@ -634,10 +641,36 @@ def _rename_types(definition, resolve):
 
     for n, p in definition.get("parameters", {}).items():
         definition["parameters"][n] = fix(p) if isinstance(p, str) else p | {"type": fix(p["type"])}
+
+
+def _resolve_effects(definition, namespace, objects, relationships, resolve, catalog: Catalog):
+    """Turn what a model names as the target of an effect into the element it means.
+
+    Whole names come first, so a qualified name is never mistaken for a path. What cannot be
+    resolved stays as it is, and validation reports it.
+    """
+    def known_type(name):
+        if name in catalog.elements["objectType"]:
+            return name
+        return None if "." in name else resolve(name)
+
     for e in definition.get("effects", []):
-        for change, target in e.items():
-            if change in ("creates", "updates", "deletes"):
-                e[change] = resolve(target) or target
+        (change, target), = e.items()
+        target = target.removeprefix(namespace + ".")
+        owner, _, last = target.rpartition(".")
+        if change in ("links", "unlinks"):
+            if target not in catalog.elements["relationshipType"] and owner and known_type(owner) and last in relationships:
+                target = last
+        elif found := known_type(target):
+            target = found
+        elif owner and (found := known_type(owner)):
+            members = (objects[found].definition["properties"] if found in objects
+                       else catalog.properties(found))
+            if last in members:
+                target = found
+                if change == "updates":
+                    e["properties"] = [last]
+        e[change] = target
 
 
 def _dependencies(changes: list[Change], catalog: Catalog) -> set[str]:
