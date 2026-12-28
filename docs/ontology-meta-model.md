@@ -389,6 +389,8 @@ Each proposed definition has a support status:
 | `conflicting` | Sources disagree |
 | `unsupported` | No basis found yet |
 
+Evidence applies to the definition it was given for. When the definition changes, earlier support is kept as outdated and no longer counts. A contradiction remains until the disputed part changes.
+
 An LLM's explanation or confidence score is not Evidence. A `conflicting` or `unsupported` definition can be published only if a reviewer accepts it explicitly and gives a reason.
 
 ## 10. What the Ontology Requires of LLM and Agent Interfaces

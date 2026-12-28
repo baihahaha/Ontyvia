@@ -85,7 +85,9 @@ class Context:
 
     def traverse(self, refs, owner, name):
         links, complete = self.session.traverse(refs, owner, name)
-        return Items(dict.fromkeys(link.target for link in links), complete)
+        # Choosing one of several contradicting links would be a guess, so logic sees none of them and an unknown.
+        return Items(dict.fromkeys(link.target for link in links if (link.source, name) not in self.session.excess),
+                     complete)
 
     def call(self, function: str, args: list):
         f = self.catalog.get("function", function)

@@ -5,6 +5,7 @@ Every change to the ontology goes through a Proposal, whoever makes it.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import uuid
 from typing import Literal
@@ -56,6 +57,10 @@ class Evidence(Model):
     source_version: str = ""
     excerpt: str = ""
     produced_by: str = ""
+
+
+def _fingerprint(value) -> str:
+    return hashlib.sha256(json.dumps(value, sort_keys=True, default=str).encode()).hexdigest()[:16]
 
 
 class Proposal(Model):
@@ -165,7 +170,29 @@ class Registry:
                 clauses.append(f"{column} = ?")
                 args.append(value)
         where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
-        return self.store.all(f"SELECT * FROM evidence {where} ORDER BY element, rowid", *args)
+        rows = self.store.all(f"SELECT * FROM evidence {where} ORDER BY element, rowid", *args)
+        if proposal_id:
+            changes = {c.element: c for c in self.proposal(proposal_id).changes}
+            for r in rows:
+                # None: recorded before evidence was bound to a definition, so nobody can tell.
+                r["current"] = None if r["definition"] is None else self._applies(r, changes.get(r["element"]))
+        return rows
+
+    @staticmethod
+    def _claim(change: Change | None, stance: str, field: str) -> str:
+        """Fingerprint of what the evidence is about: the disputed field, or otherwise the whole definition."""
+        if not change:
+            return ""
+        value = change.definition
+        for part in field.split(".") if stance == "contradicts" and field else ():
+            value = value.get(part) if isinstance(value, dict) else None
+        return _fingerprint(value)
+
+    def _applies(self, e: dict, change: Change | None) -> bool:
+        """Support ends when the definition changes. A contradiction ends only when the disputed field does."""
+        if e["stance"] == "contradicts" and not e["field"]:
+            return change is not None
+        return change is not None and e["definition"] == self._claim(change, e["stance"], e["field"])
 
     def validate(self, proposal_id: str) -> Proposal:
         return self._check(self.proposal(proposal_id))
@@ -262,24 +289,30 @@ class Registry:
     def _add_evidence(self, p: Proposal, actor: Actor, e: Evidence):
         if e.source_kind == "statement" and actor.type != "person":
             raise InvalidRequest("Only a person's statement counts as statement evidence")
-        self.store.run("INSERT INTO evidence VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", f"E-{uuid.uuid4().hex[:10]}", p.id,
+        change = next((c for c in p.changes if c.element == e.element), None)
+        self.store.run("INSERT INTO evidence VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)", f"E-{uuid.uuid4().hex[:10]}", p.id,
                        e.element, e.field, e.stance, e.source_kind, e.source, e.locator, e.source_version,
-                       e.excerpt[:1000], e.produced_by or actor.id, now())
+                       e.excerpt[:1000], e.produced_by or actor.id, now(), self._claim(change, e.stance, e.field))
 
     def _state_evidence(self, p: Proposal, actor: Actor, changes: list[Change] | None = None):
         """A definition written by a person is backed by that person's statement."""
         if actor.type != "person":
             return
-        known = {e["element"] for e in self.evidence(p.id)}
+        known = {e["element"] for e in self._current_evidence(p)}
         for c in p.changes if changes is None else changes:
             if c.element not in known:
                 known.add(c.element)
                 self._add_evidence(p, actor, Evidence(element=c.element, source_kind="statement", source=actor.id,
                                                       excerpt=p.rationale or p.title))
 
+    def _current_evidence(self, p: Proposal) -> list[dict]:
+        changes = {c.element: c for c in p.changes}
+        rows = self.store.all("SELECT * FROM evidence WHERE proposal_id = ? ORDER BY element, rowid", p.id)
+        return [e for e in rows if self._applies(e, changes.get(e["element"]))]
+
     def _support(self, p: Proposal):
         stances: dict[str, set] = {}
-        for e in self.evidence(p.id):
+        for e in self._current_evidence(p):
             stances.setdefault(e["element"], set()).add(e["stance"])
         for c in p.changes:
             found = stances.get(c.element, set())

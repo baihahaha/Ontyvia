@@ -598,7 +598,8 @@ def _merge_relationship(document: Finding, data: Finding, questions, mappings):
         stance = "contradicts"
         questions.append(f"{document.name}: a document says {stated}, but the data allows {observed} "
                          f"({data.evidence[0].source}: {data.evidence[0].excerpt}). Which is right?")
-    document.evidence += [e.model_copy(update={"stance": stance}) for e in data.evidence]
+    about = {"stance": stance} | ({"field": source_side} if stance == "contradicts" else {})
+    document.evidence += [e.model_copy(update=about) for e in data.evidence]
     if data.name in mappings:
         m = mappings.pop(data.name)
         if flipped:

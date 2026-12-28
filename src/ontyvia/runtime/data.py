@@ -122,6 +122,7 @@ class ReadSession:
         self.cache: dict[Ref, Record | None] = {}
         self.unreachable: set[Ref] = set()
         self.ambiguous: set[tuple[str, tuple]] = set()  # (type or interface, key) that no single row or type answers
+        self.excess: set[tuple[Ref, str]] = set()  # objects with several links where the ontology allows one
         self.warnings: list[Warning] = []
 
     def warn(self, message, *types, prop=None):
@@ -383,7 +384,7 @@ class ReadSession:
         entries = self.catalog.traversals(owner).get(name)
         if not entries:
             raise InvalidRequest(f"{owner} has no relationship named {name!r}")
-        q, forward, other, _ = entries[0]
+        q, forward, other, to_one = entries[0]
         definition = self.catalog.get("relationshipType", q)
         refs = list(dict.fromkeys(refs))
         links, complete = [], True
@@ -448,4 +449,14 @@ class ReadSession:
                     except (ValueError, TypeError, InvalidOperation):
                         values[prop] = UNKNOWN
                 links.append(Link(by_key[near_key], target, values))
+        if to_one:
+            targets_of = defaultdict(set)
+            for link in links:
+                targets_of[link.source].add(link.target)
+            for source, targets in targets_of.items():
+                if len(targets) > 1:
+                    self.excess.add((source, name))
+                    self.warn(f"{source} has {len(targets)} links {name!r}, but the ontology allows one",
+                              source.type, *{t.type for t in targets})
+                    complete = False
         return links, complete

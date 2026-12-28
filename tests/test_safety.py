@@ -331,3 +331,92 @@ def test_an_unexpected_error_still_ends_the_run(bank):
     run = e.run(DISPUTES, bank.actor("mona"))
     assert run["status"] == "failed" and "SENTINEL" not in run["summary"]
     assert e.runs()[0]["status"] == "failed"
+
+
+# ---------------------------------------------------------------- evidence belongs to the definition it was given for
+
+def disputes_proposal(ws, *script):
+    run = engineer(ws, Script(READ, ANALYZE, ("converge", {}), ("create_proposal", {"title": "t"}), *script)).run(
+        DISPUTES, ws.actor("mona"))
+    return ws.registry.proposal(run["proposal"])
+
+
+def change(p, name):
+    return next(c for c in p.changes if c.name == name)
+
+
+CHEESE = {"description": "A type of cheese.", "identity": ["cheeseId"],
+          "properties": {"cheeseId": {"type": "string", "required": True}}}
+
+
+def test_agent_cannot_keep_evidence_for_a_rewritten_definition(bank):
+    revise = ("revise_definition", {"kind": "objectType", "name": "Merchant", "definition": json.dumps(CHEESE)})
+    p = disputes_proposal(bank, revise)
+    assert change(p, "Merchant").support == "inferred" and change(p, "Dispute").support == "supported"
+
+
+def test_a_person_who_changes_a_definition_answers_for_it(bank):
+    p = disputes_proposal(bank)
+    original = change(p, "Merchant").definition
+    amend = lambda d: bank.registry.amend(bank.actor("mona"), p.id, [  # noqa: E731
+        Change(namespace="banking.disputes", kind="objectType", name="Merchant", definition=d)])
+
+    def current():
+        return {e["source_kind"] for e in bank.registry.evidence(p.id, "banking.disputes.Merchant") if e["current"]}
+
+    assert "document" in current() and "statement" not in current()
+    amend(CHEESE)
+    assert current() == {"statement"}
+    amend(original)  # the old evidence is about exactly this definition
+    assert "document" in current()
+
+
+@pytest.mark.parametrize("edit,support", [({"description": "Reworded."}, "conflicting"),
+                                          ({"targetCardinality": "0..1"}, "supported")])
+def test_a_conflict_lasts_until_the_disputed_part_changes(bank, edit, support):
+    p = disputes_proposal(bank)
+    involves = change(p, "involves")
+    assert involves.support == "conflicting"
+    p = bank.registry.amend(bank.actor("mona"), p.id, [involves.model_copy(
+        update={"definition": involves.definition | edit})])
+    assert change(p, "involves").support == support
+
+
+def test_state_from_before_evidence_was_bound_can_still_be_opened(tmp_path):
+    from ontyvia.core.store import Store
+
+    db = sqlite3.connect(tmp_path / "old.db")
+    db.execute("CREATE TABLE evidence (id TEXT PRIMARY KEY, proposal_id TEXT, element TEXT, field TEXT, stance TEXT, "
+               "source_kind TEXT, source TEXT, locator TEXT, source_version TEXT, excerpt TEXT, produced_by TEXT, "
+               "created_at TEXT)")
+    db.close()
+    for _ in range(2):  # the second time, nothing is left to upgrade
+        store = Store(tmp_path / "old.db")
+        assert "definition" in {r["name"] for r in store.all("PRAGMA table_info(evidence)")}
+        store.db.close()
+
+
+# ---------------------------------------------------------------- one means one
+
+def test_a_to_one_link_with_two_targets_is_unknown(bank, tmp_path):
+    def edit(d):
+        next(m for m in d["relationships"] if m["relationship"] == "banking.risk.concerns")["asset"] = "case_customers"
+
+    remap(bank, tmp_path, edit)
+    sql(bank, "risk_system.db", "CREATE TABLE case_customers AS SELECT case_no, customer_id FROM cases",
+        "INSERT INTO case_customers VALUES ('RC-0001', 'C-1001')")
+    marcus, case = bank.actor("marcus"), "banking.risk.RiskCase:RC-0001"
+    r = bank.engine.evaluate_rule(marcus, "banking.risk.CaseConcernsCustomer", {"riskCase": case})
+    assert r["result"] == "indeterminate" and any("allows one" in w for w in r["warnings"])
+    # The links themselves stay visible, so that someone can correct them.
+    links = bank.engine.traverse(marcus, case, "concerns")
+    assert links["total"] == 2 and not links["complete"] and links["warnings"]
+    other = bank.engine.evaluate_rule(marcus, "banking.risk.CaseConcernsCustomer", {"riskCase": "banking.risk.RiskCase:RC-0002"})
+    assert other["result"] == "satisfied"
+
+
+def test_evidence_of_unknown_age_is_not_called_outdated_but_does_not_count(bank):
+    p = disputes_proposal(bank)
+    bank.store.run("UPDATE evidence SET definition=NULL WHERE proposal_id=?", p.id)
+    assert {e["current"] for e in bank.registry.evidence(p.id)} == {None}
+    assert change(bank.registry.validate(p.id), "Merchant").support == "unsupported"

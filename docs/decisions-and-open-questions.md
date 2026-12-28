@@ -90,6 +90,8 @@ Each has a working answer, so nothing is blocked. The ones worth settling first 
 | D20 | Contradicting rows for one business key make the object ambiguous: its other properties are unknown and no Action can take it as input. Exact copies of a row are harmless. | Picking a row would be a guess. |
 | D21 | Codes observed in data become a string plus an assumption. A closed list needs a document or a reviewer. | What occurs in a sample is not everything that is allowed. |
 | D22 | Everything Ontyvia adds to a model call is masked, including instructions and tool results. Warnings and errors never repeat source values, and people see only warnings about data they can read. | Messages were a way around the permissions. |
+| D23 | Evidence supports exactly the definition it was given for. After a change it is shown as outdated and no longer counts; a person who changes a definition backs it with their own statement. A contradiction stays until the disputed part itself changes. | Old evidence must not vouch for new content, and rewording must not hide a conflict. |
+| D24 | If the ontology allows one link and the data has several, logic treats the link as unknown. The links stay visible, with a warning. | Picking one would be a guess. |
 
 ### Technology, for the prototype only
 

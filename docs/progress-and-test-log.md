@@ -31,13 +31,13 @@ An external review listed 16 findings. The ones below were reproduced first and 
 | N1 | Fully qualified names in Action effects are resolved correctly |
 | N2 | Observed codes no longer become a closed list (D21) |
 | N5 | Invalid agent requests fail cleanly, a run always ends with a status, and an outdated draft cannot be proposed |
+| C6 | Evidence no longer counts after the definition it backed has changed (D23) |
+| C7 | A "to-one" link with several targets is unknown to rules, not the first one found (D24) |
 
 Still open:
 
 | ID | Finding |
 |---|---|
-| C6 | Evidence still counts as support after the definition it backed has changed |
-| C7 | A "to-one" relationship with several targets uses the first one |
 | C8 | Mapping changes take effect only after a restart |
 | C9 | Outputs and statuses returned by an Action's executor are not fully checked |
 | C10 | The AI modules are loaded, and sqlite-vec is required, even when AI is not used |
@@ -60,14 +60,14 @@ Still open:
 
 ## 3. Automated tests
 
-**Last run 2026-12-28: 166 passed, 0 failed.** The code style check (Ruff) also passes. These tests use no real model and need no key.
+**Last run 2026-12-28: 173 passed, 0 failed.** The code style check (Ruff) also passes. These tests use no real model and need no key.
 
 | Suite | Passed | Covers |
 |---|---|---|
 | `tests/test_core.py` | 62 | Expression language, validation, compatibility, review and publishing, rollback, history that cannot be rewritten, core without any AI module |
 | `tests/test_runtime.py` | 49 | Objects across sources, filters, unknown values when a source is down, permissions, Actions, approval, duplicate and concurrent requests, recovery, the consumer example |
 | `tests/test_ai.py` | 22 | Discovery, evidence checks, blocking and masking of content, model adapters against simulated responses, vector search, HTTP API |
-| `tests/test_safety.py` | 33 | Approval after changes, hidden values, filters across sources, duplicate keys, what a model may see, invalid agent requests |
+| `tests/test_safety.py` | 40 | Approval after changes, outdated evidence, contradicting links, hidden values, filters across sources, duplicate keys, what a model may see, invalid agent requests |
 
 Run them with `uv run --all-extras pytest`.
 
