@@ -1,8 +1,7 @@
 # Ontyvia: Suggested Next Steps
 
-**Author:** Claude Code
 **Date:** 2026-12-28, 19:42 SGT
-**Based on:** `main` at `6b23288`
+**Based on:** `main` at `5936e08`
 **Status:** Suggestion. Nothing here has been started.
 
 ## Summary
