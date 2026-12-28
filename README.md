@@ -40,9 +40,12 @@ By default an offline pattern matcher stands in for the LLM. It understands only
 | Model | Setup |
 |---|---|
 | Claude | `uv sync --extra anthropic`, then `ONTYVIA_LLM=anthropic`. Sign in with `ant auth login` or set `ANTHROPIC_API_KEY` ([ant CLI](https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart)) |
+| OpenAI | `ONTYVIA_LLM=openai`, `OPENAI_API_KEY` and `ONTYVIA_OPENAI_MODEL`. The model must support structured outputs and tool calling |
 | Ollama, vLLM and similar | `ONTYVIA_LLM=openai-compatible`, `ONTYVIA_LLM_BASE_URL`, `ONTYVIA_LLM_MODEL`, and `ONTYVIA_LLM_LOCAL=true` if it runs on your own infrastructure |
 
-`ONTYVIA_LLM_MODEL` selects the model. The default for Claude is `claude-opus-5-6`, which requires 30-day data retention. Requests that its safety checks decline are retried on another Claude model.
+To keep several providers configured, copy `.env.example` to `.env`, fill it in, and run `uv run --all-extras --env-file .env ontyvia serve`. `ONTYVIA_LLM` picks the one in use. Git ignores `.env`.
+
+`ONTYVIA_LLM_MODEL` selects the model for Claude and for compatible servers. The default for Claude is `claude-opus-5-6`, which requires 30-day data retention. Requests that its safety checks decline are retried on another Claude model.
 
 For search by meaning instead of spelling, run `uv sync --extra embeddings` and set `ONTYVIA_EMBEDDER=fastembed`. It downloads a small model once and then runs locally.
 
@@ -74,6 +77,7 @@ An example folder is a complete project: `ontology/`, `deployment.yaml` (mapping
 - [Product definition](docs/product-definition.md)
 - [Ontology Meta-model](docs/ontology-meta-model.md)
 - [Decisions and open questions](docs/decisions-and-open-questions.md)
+- [Progress and test log](docs/progress-and-test-log.md)
 
 ## Development
 

@@ -65,7 +65,8 @@ class OfflineProvider(LLMProvider):
                 name = _camel(verb)
                 out["relationships"].append({
                     "name": name, "inverseName": _camel(f"{source} {verb} of"), "source": _pascal(source),
-                    "target": _pascal(target), "sourceCardinality": "0..n", "targetCardinality": QUANTITY[quantity],
+                    "target": _pascal(target), "sourcesForOneTarget": "0..n",
+                    "targetsForOneSource": QUANTITY[quantity],
                     "description": s, "quote": s})
             elif m := re.match(rf"^(?:{NOUN}|[A-Z][a-z -]+?) (?:can|may) ([a-z]+) an? ({NOUN})\.$", s):
                 verb, target = m.group(1), _pascal(m.group(2))

@@ -166,10 +166,12 @@ class AnthropicProvider(LLMProvider):
     def _create(self, **request):
         import anthropic
 
+        # Haiku has no server-side fallback for declined requests.
+        fallback = {} if "haiku" in self.model else {
+            "betas": ["server-side-fallback-2026-07-01"], "fallbacks": "default"}
         try:
             response = self.client.beta.messages.create(
-                model=self.model, max_tokens=16_000, betas=["server-side-fallback-2026-07-01"], fallbacks="default",
-                **request)
+                model=self.model, max_tokens=16_000, **fallback, **request)
         except anthropic.RateLimitError as e:
             raise LLMError("The model provider is rate limiting requests") from e
         except anthropic.APIStatusError as e:
@@ -269,7 +271,7 @@ class OpenAICompatibleProvider(LLMProvider):
 
 
 def provider_from_env(env=os.environ) -> LLMProvider:
-    """ONTYVIA_LLM = offline (default) | anthropic | openai-compatible"""
+    """ONTYVIA_LLM = offline (default) | anthropic | openai | openai-compatible"""
     kind = env.get("ONTYVIA_LLM", "offline")
     if kind == "offline":
         from ontyvia.ai.offline import OfflineProvider
@@ -277,6 +279,11 @@ def provider_from_env(env=os.environ) -> LLMProvider:
         return OfflineProvider()
     if kind == "anthropic":
         return AnthropicProvider(env.get("ONTYVIA_LLM_MODEL", "claude-opus-5-6"))
+    if kind == "openai":
+        for name in ("OPENAI_API_KEY", "ONTYVIA_OPENAI_MODEL"):
+            if not env.get(name):
+                raise LLMError(f"ONTYVIA_LLM=openai needs {name}")
+        return OpenAICompatibleProvider(env["ONTYVIA_OPENAI_MODEL"], "https://api.openai.com/v1", env["OPENAI_API_KEY"])
     if kind == "openai-compatible":
         return OpenAICompatibleProvider(env["ONTYVIA_LLM_MODEL"], env["ONTYVIA_LLM_BASE_URL"],
                                         env.get("ONTYVIA_LLM_API_KEY", ""), env.get("ONTYVIA_LLM_LOCAL") == "true")

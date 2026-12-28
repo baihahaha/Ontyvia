@@ -927,7 +927,7 @@ These do not change the baseline above. All open questions, with the current wor
 
 | # | Question | Related section |
 |---|---|---|
-| OQ-1 | Who executes a query that spans several data sources when the provider cannot do so? | 8.3 |
+| OQ-1 | Settled (decision P4): Ontyvia performs small joins itself and hands larger queries to an external engine. | 8.3 |
 | OQ-2 | Settled (decision D4): an external provider is preferred, with Ontyvia as fallback for identifiers only. | 7 |
 
 ### Notes

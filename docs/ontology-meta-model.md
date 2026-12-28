@@ -534,7 +534,7 @@ All recommendations were accepted on 2026-12-26.
 
 **D3, D4 and D8 are the hardest to reverse** once ontologies exist.
 
-D4 proposes an answer to open question OQ-2 in the product definition. OQ-1, cross-source query execution, does not affect the Meta-model and stays open for the Runtime design.
+D4 proposes an answer to open question OQ-2 in the product definition. OQ-1, cross-source query execution, does not affect the Meta-model; decision P4 settles it.
 
 ## 13. Not Covered in This Version
 

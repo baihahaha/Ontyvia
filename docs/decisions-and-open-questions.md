@@ -1,6 +1,6 @@
 # Decisions and Open Questions
 
-**Updated:** 2026-12-26
+**Updated:** 2026-12-28
 **Applies to:** [Product Definition v0.3](product-definition.md), [Meta-model v0.2](ontology-meta-model.md) and the first prototype
 
 This file records what has been decided, and what is still open together with the answer the prototype currently uses. When a question is settled, move it to the decisions.
@@ -13,7 +13,6 @@ Each has a working answer, so nothing is blocked. The ones worth settling first 
 
 | # | Question | Working answer in the prototype | Why it matters |
 |---|---|---|---|
-| **Q1** | Who runs a query that spans several data sources? (OQ-1 in the product definition) | The source applies the filters it can. Ontyvia joins the rest by key in memory, up to 10,000 objects per type, and refuses larger queries instead of returning a partial answer. | Sets the boundary with a federation engine and the scale Ontyvia can serve. |
 | **Q2** | Whose permissions apply when a rule reads data the caller cannot see? | Preconditions are checked with platform authority. The caller sees the outcome and the rule's message, never the data. Calling a Function or Rule directly requires read access to everything it uses. | An outcome can still reveal something, such as that a customer has an open case. |
 | **Q3** | Which open-source license? | None chosen; there is no LICENSE file. | Nobody else can legally reuse the code until this is settled. |
 | **Q4** | How should money be modeled? | A plain `decimal`, with currency as a separate property. | Totals across currencies are possible today and meaningless. A `money` type would prevent them. |
@@ -45,8 +44,8 @@ Each has a working answer, so nothing is blocked. The ones worth settling first 
 | # | Question | Working answer |
 |---|---|---|
 | **Q17** | Which content may be sent to an external model? | Up to `internal`, with emails, phone and account numbers masked. A local model may see everything. Masking is pattern-based and will miss some personal data, names in particular. |
-| **Q18** | Which model should be the default? | None. An offline pattern matcher stands in so everything runs without a key. Extraction quality with a real model has not been measured. |
-| **Q19** | How is extraction quality measured? | Not yet. It needs a set of documents with an agreed correct ontology. |
+| **Q18** | Which model should be the default? | None; the offline pattern matcher runs without a key. Claude Haiku 5.5 handled the small card-disputes example well (2026-12-28, see Q19). Larger material and other models are untested. |
+| **Q19** | How is extraction quality measured? | By hand so far, on one short document and two tables. With Claude Haiku 5.5, six of six runs got cardinalities right and flagged the planted conflict, and five of six kept every rule and action. A larger set with an agreed correct ontology is still needed. |
 | **Q20** | Can people pause and correct a running agent? | No. A run finishes, and people correct its proposal. |
 
 ## 2. Decisions
@@ -58,6 +57,7 @@ Each has a working answer, so nothing is blocked. The ones worth settling first 
 | P1 | The Ontology is the single center. LLM and agent capabilities are required, serve it, and can be switched off at runtime. |
 | P2 | Ontyvia is one of four independent products and depends on none of the others, Datyvia included. |
 | P3 | The prototype includes Banking and Consumer Services, both on an unchanged core. |
+| P4 | Ontyvia reads data itself through replaceable, read-only data access providers; a separate data platform is optional. For queries that span sources it keeps a small built-in join, so it works on its own, and hands larger ones to an external engine (Datyvia, Trino, Databricks or similar) through a provider interface. Settles Q1 and OQ-1 (2026-12-28). In the prototype the built-in join is limited to 10,000 objects per type and larger queries are refused; the external hand-off is not built yet. |
 
 ### Meta-model (accepted 2026-12-26)
 
@@ -84,6 +84,8 @@ Each has a working answer, so nothing is blocked. The ones worth settling first 
 | D14 | Authors cannot review their own proposals, and agents can never review, publish or approve. | Keeps people in charge. |
 | D15 | A quote from a model counts as evidence only if it appears in the source text. | A model must not be able to invent its own evidence. |
 | D16 | Structure is read from data without an LLM. Row values are never sent to a model. | More reliable, and protects data. |
+| D17 | Extraction asks for cardinality as "targets for one source" and "sources for one target", and shows the model the properties of existing concepts. | With the earlier wording, a real model reversed cardinalities in five of seven runs, and no rule or action was valid. |
+| D18 | The agent cannot converge until everything the requester named has been read. | A real model skipped the database in some runs. |
 
 ### Technology, for the prototype only
 

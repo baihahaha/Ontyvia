@@ -287,3 +287,67 @@ def test_a_release_that_cannot_be_deployed_does_not_stop_the_service(api, bank):
     bank.registry.publish(bank.actor("rafael"), p.id)
     assert api("query", body={"type": "banking.risk.RiskCase"})[0] == 200
     assert "Unmapped" in str(api("meta")[1]["deploymentIssues"])
+
+
+def test_openai_is_configured_separately_from_other_providers():
+    from ontyvia.ai.llm import LLMError, provider_from_env
+
+    env = {"ONTYVIA_LLM": "openai", "OPENAI_API_KEY": "k", "ONTYVIA_OPENAI_MODEL": "m", "ONTYVIA_LLM_MODEL": "other"}
+    provider = provider_from_env(env)
+    assert provider.model == "m" and not provider.capabilities.local
+    assert str(provider.http.base_url).startswith("https://api.openai.com/v1")
+    with pytest.raises(LLMError, match="OPENAI_API_KEY"):
+        provider_from_env({**env, "OPENAI_API_KEY": ""})
+
+
+def test_server_side_fallback_is_only_requested_where_it_exists():
+    pytest.importorskip("anthropic")
+    sent = []
+
+    class Messages:
+        def create(self, **request):
+            sent.append(request)
+            block = type("Block", (), {"type": "text", "text": "{}"})()
+            usage = type("Usage", (), {"input_tokens": 1, "output_tokens": 1})()
+            return type("Response", (), {"content": [block], "stop_reason": "end_turn", "model": "m", "usage": usage})()
+
+    client = type("Client", (), {"beta": type("Beta", (), {"messages": Messages()})()})()
+    for model in ("claude-haiku-5-5", "claude-opus-5-6"):
+        AnthropicProvider(model, client=client).structured("t", "i", [], {})
+    assert ["fallbacks" in r for r in sent] == [False, True]
+
+
+def test_agent_cannot_skip_what_was_requested(bank):
+    class Lazy(OfflineProvider):
+        def step(self, instructions, transcript, tools):
+            plan = [("extract_from_document", {"document": "card_disputes.md"}),
+                    ("analyze_assets", {"source": "disputes", "assets": ["merchants"]}), ("converge", {})]
+            done = sum(len(t.step.calls) for t in transcript if t.step)
+            if done == len(plan):
+                return Step("done", [], self.model)
+            return Step("", [ToolCall(str(done), *plan[done])], self.model)
+
+    last = engineer(bank, Lazy()).run(DISPUTES, bank.actor("mona"))["steps"][-1]
+    assert last["failed"] and "disputes.disputes" in last["result"]["message"]
+    assert "merchants" not in last["result"]["message"]
+
+
+def test_effect_targets_accept_paths():
+    from ontyvia.ai.discovery import CandidateEffect, _effect_target
+
+    cases = {("updates", "Dispute.status"): "Dispute", ("links", "Dispute.concerns"): "concerns",
+             ("creates", "Dispute"): "Dispute", ("links", "concerns"): "concerns"}
+    assert {k: _effect_target(CandidateEffect(change=k[0], target=k[1])) for k in cases} == cases
+
+
+def test_existing_concepts_are_described_with_their_members(bank):
+    from ontyvia.ai.discovery import describe
+
+    text = describe("banking.shared.Transaction", bank.registry.catalog())
+    assert "bookedAt: timestamp" in text and "amount: decimal" in text and "containedIn" in text
+
+
+def test_code_values_from_few_rows_are_an_assumption(bank):
+    p = bank.registry.proposal(bank.engineer().run(DISPUTES, bank.actor("mona"))["proposal"])
+    dispute = next(c for c in p.changes if c.name == "Dispute")
+    assert any("only 3 rows" in a for a in dispute.assumptions)

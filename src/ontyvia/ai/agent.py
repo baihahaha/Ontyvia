@@ -11,7 +11,7 @@ import copy
 import json
 import uuid
 
-from ontyvia.ai.discovery import Draft, Findings, Library, bottom_up, converge, top_down
+from ontyvia.ai.discovery import Draft, Findings, Library, bottom_up, converge, describe, top_down
 from ontyvia.ai.llm import Gateway, Tool, Turn
 from ontyvia.ai.vectors import VectorIndex
 from ontyvia.core.metamodel import NAMESPACE_PATTERN, Model
@@ -116,6 +116,7 @@ class _Session:
     def __init__(self, engineer: OntologyEngineer, request: RunRequest):
         self.e, self.request = engineer, request
         self.findings: dict[str, Findings] = {}
+        self.analyzed: dict[str, set[str]] = {s: set() for s in request.assets}
         self.draft: Draft | None = None
         self.proposal_id: str | None = None
         self.tools = [
@@ -147,7 +148,7 @@ class _Session:
         if document not in self.request.documents:
             raise InvalidRequest(f"{document} is not part of this request")
         catalog = self.e.registry.catalog()
-        known = [f"{q}: {d.description}" for k in ("interface", "objectType") for q, d in catalog.elements[k].items()]
+        known = [describe(q, catalog) for k in ("interface", "objectType") for q in catalog.elements[k]]
         found = top_down(self.e.gateway, self.e.actor.id, self.e.library.get(document), known)
         self.findings[f"document:{document}"] = found
         return self._summary(found)
@@ -156,7 +157,8 @@ class _Session:
         if not set(assets) <= set(self.request.assets.get(source, [])):
             raise InvalidRequest("These assets are not part of this request")
         found = bottom_up(self.e.env, source, assets, self.e.registry.catalog(), self.e.deployment)
-        self.findings[f"source:{source}"] = found
+        self.findings[f"source:{source}:{','.join(sorted(assets))}"] = found
+        self.analyzed[source] |= set(assets)
         return self._summary(found)
 
     @staticmethod
@@ -168,6 +170,11 @@ class _Session:
     def converge(self):
         if not self.findings:
             raise InvalidRequest("Nothing has been extracted or analyzed yet")
+        # What the requester named must be read; a model may not decide to skip it.
+        missing = [d for d in self.request.documents if f"document:{d}" not in self.findings]
+        missing += [f"{s}.{a}" for s, names in self.request.assets.items() for a in names if a not in self.analyzed[s]]
+        if missing:
+            raise InvalidRequest(f"Not read yet: {', '.join(missing)}. Extract or analyze these first")
         # Work on copies so that converging again starts from the original findings.
         self.draft = converge(self.request.namespace, self.request.description,
                               copy.deepcopy(list(self.findings.values())), self.e.registry.catalog(), self.e.index.embedder)
