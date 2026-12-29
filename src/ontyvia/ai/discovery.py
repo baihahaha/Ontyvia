@@ -228,6 +228,15 @@ def squash(text: str) -> str:
     return re.sub(r"\s+", " ", text).strip()
 
 
+def _passage(document: Document, values: list[str]) -> str | None:
+    """The first paragraph that names every value, however it is written."""
+    def plain(text):
+        return f" {expand(text)} "
+
+    return next((squash(p) for p in document.paragraphs
+                 if len(values) > 1 and all(plain(v).strip() and plain(v) in plain(p) for v in values)), None)
+
+
 # ---------------------------------------------------------------- top-down
 
 def describe(name: str, catalog: Catalog) -> str:
@@ -265,10 +274,29 @@ def top_down(gateway: Gateway, actor: str, document: Document, known: list[str])
                          locator=f"characters {text.index(quote)}-{text.index(quote) + len(quote)}",
                          produced_by=f"{result.model}/{PROMPT_VERSION}")]
 
+    def allowed_values(name, properties):
+        """A closed list needs one passage that gives all of it. Otherwise the model may have made it up."""
+        found = []
+        for prop, p in properties.items():
+            if p["type"] != "enum":
+                continue
+            passage = _passage(document, p.get("values", []))
+            if passage:
+                found.append(Evidence(element=name, field=f"properties.{prop}", source_kind="document",
+                                      source=document.name, excerpt=passage, produced_by=f"{result.model}/{PROMPT_VERSION}"))
+            else:
+                p["type"] = "string"
+                values = ", ".join(p.pop("values", []))
+                out.questions.append(f"{document.name}: what are the only allowed values of {name}.{prop}? No passage "
+                                     f"lists them all{f' ({values})' if values else ''}.")
+        return found
+
     def add(kind, name, definition, quote):
         found = evidence(name, quote)
         out.items.append(Finding(kind, name, definition, found, "top-down",
                                  [] if found else ["The model gave no quote that appears in the document"]))
+        if kind == "objectType":
+            out.items[-1].evidence += allowed_values(name, definition["properties"])
 
     for o in extraction.objects:
         add("objectType", pascal(o.name), {
@@ -565,12 +593,17 @@ def _merge_object(base: Finding, other: Finding, questions: list[str]):
             mine_p.setdefault("description", p["description"])
         if p.get("type") == "enum" and p.get("values") and mine_p["type"] == "string":
             extra = set(base.observed.get(twin, [])) - set(p["values"])
+            listed = [e for e in other.evidence if e.field == f"properties.{name}"]
             if extra:
+                for e in listed:
+                    e.stance = "contradicts"
                 questions.append(f"{base.name}.{twin}: the data contains {len(extra)} code(s) that the document does not "
                                  "list. Which list is right?")
             else:
                 mine_p |= {"type": "enum", "values": p["values"]}
                 base.assumptions = [x for x in base.assumptions if not x.startswith(f"{twin} looks like a code")]
+            for e in listed:
+                e.field = f"properties.{twin}"
     base.evidence += other.evidence
 
 
@@ -598,7 +631,7 @@ def _merge_relationship(document: Finding, data: Finding, questions, mappings):
         stance = "contradicts"
         questions.append(f"{document.name}: a document says {stated}, but the data allows {observed} "
                          f"({data.evidence[0].source}: {data.evidence[0].excerpt}). Which is right?")
-    about = {"stance": stance} | ({"field": source_side} if stance == "contradicts" else {})
+    about = {"stance": stance} | ({"field": source_side, "expects": observed} if stance == "contradicts" else {})
     document.evidence += [e.model_copy(update=about) for e in data.evidence]
     if data.name in mappings:
         m = mappings.pop(data.name)

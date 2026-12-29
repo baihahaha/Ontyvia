@@ -12,8 +12,9 @@ from ontyvia.ai.agent import OntologyEngineer, RunRequest
 from ontyvia.ai.llm import Capabilities, Gateway, Result, Step, ToolCall
 from ontyvia.ai.offline import OfflineProvider
 from ontyvia.core.registry import Change
-from ontyvia.errors import Conflict
-from ontyvia.grounding.deployment import load_deployment
+from ontyvia.errors import Conflict, InvalidRequest, SourceUnavailable
+from ontyvia.grounding.deployment import ExecutionResult, load_deployment
+from ontyvia.runtime.data import Ref
 
 PERSON, CUSTOMER = "banking.shared.IndividualCustomer", "banking.shared.Customer"
 TXN, CREATE = "banking.shared.Transaction", "banking.risk.CreateRiskCase"
@@ -88,19 +89,110 @@ def test_approval_survives_an_unrelated_release(bank):
     assert bank.engine.decide(bank.actor("marcus"), r["id"], True)["status"] == "succeeded"
 
 
-def test_settling_an_unknown_outcome_repeats_the_original_request(bank, monkeypatch):
-    executor, seen = bank.engine.env.executors["risk-system"], []
+def lose_answer(ws, monkeypatch, who="olivia", key="k"):
+    """The system acts, but its answer never arrives."""
+    executor = ws.engine.env.executors["risk-system"]
+    real = executor.execute
 
     def lost(request):
-        seen.append(request.enforce)
+        real(request)
         raise TimeoutError
 
     monkeypatch.setattr(executor, "execute", lost)
-    assert bank.engine.invoke(bank.actor("olivia"), CREATE, CASE, "k")["status"] == "unknown"
+    r = ws.engine.invoke(ws.actor(who), CREATE, CASE, key)
+    if r["status"] == "pending-approval":
+        r = ws.engine.decide(ws.actor("marcus"), r["id"], True)
+    assert r["status"] == "unknown"
+    monkeypatch.setattr(executor, "execute", real)
+
+
+class Recorder:
+    def __init__(self, result=None):
+        self.requests, self.result = [], result or ExecutionResult("succeeded", output="RC-9999")
+
+    def execute(self, request):
+        self.requests.append(request)
+        return self.result
+
+
+def use_executor(ws, monkeypatch, executor):
+    monkeypatch.setitem(ws.engine.env.executors, "risk-system", executor)
+    return executor
+
+
+def assert_not_repeated(ws, monkeypatch):
+    executor = use_executor(ws, monkeypatch, Recorder())
+    for _ in range(2):
+        r = ws.engine.invoke(ws.actor("olivia"), CREATE, CASE, "k")
+        assert r["status"] == "unknown" and "not sent again" in r["message"]
+    assert executor.requests == []
+
+
+def test_an_unknown_outcome_is_not_repeated_against_another_system(bank, monkeypatch):
+    lose_answer(bank, monkeypatch)
+    monkeypatch.setitem(bank.engine.env.executors, "other", other := Recorder())
+    monkeypatch.setitem(bank.engine.deployment.actions, CREATE, "other")
+    assert_not_repeated(bank, monkeypatch)
+    assert other.requests == []
+
+
+def test_an_unknown_outcome_is_not_repeated_if_the_executor_points_elsewhere(bank, tmp_path, monkeypatch):
+    lose_answer(bank, monkeypatch)
+    remap(bank, tmp_path, lambda d: None)
+    sources = yaml.safe_load((bank.project / "sources.yaml").read_text())
+    sources["executors"]["risk-system"]["adapter"] = "examples.banking.systems:InvestmentSystem"
+    (bank.project / "sources.yaml").write_text(yaml.safe_dump(sources))
+    bank._engine = None  # a restart
+    assert_not_repeated(bank, monkeypatch)
+
+
+def test_an_unknown_outcome_is_not_repeated_for_a_changed_action(bank, monkeypatch):
+    lose_answer(bank, monkeypatch)
     loosen(bank)
-    monkeypatch.setattr(bank.engine.env.executors["risk-system"], "execute", lost)
-    bank.engine.invoke(bank.actor("olivia"), CREATE, CASE, "k")
-    assert seen[0] and seen[0] == seen[1]
+    assert_not_repeated(bank, monkeypatch)
+
+
+def test_an_unknown_outcome_is_not_repeated_without_an_approval_that_is_now_needed(bank, monkeypatch):
+    lose_answer(bank, monkeypatch)
+    needs = bank.registry.release("banking.risk")[0].policies["AgentsNeedApproval"].dump()
+    publish(bank, "banking.risk", "policy", "AgentsNeedApproval", needs | {"subject": {"actorTypes": ["person", "agent"]}})
+    assert_not_repeated(bank, monkeypatch)
+
+
+def test_an_approved_request_can_be_settled(bank, monkeypatch):
+    lose_answer(bank, monkeypatch, "risk-agent")
+    r = bank.engine.invoke(bank.actor("risk-agent"), CREATE, CASE, "k")
+    assert r["status"] == "succeeded" and r["output"].endswith("RC-0003")
+
+
+# ---------------------------------------------------------------- answers of the executing system are checked
+
+@pytest.mark.parametrize("answer", [
+    None, "done", ExecutionResult("banana"), ExecutionResult(None),
+    ExecutionResult("succeeded"), ExecutionResult("succeeded", output=""), ExecutionResult("succeeded", output={"id": 1}),
+    ExecutionResult("succeeded", output=Ref(TXN, ("T-3001",))), ExecutionResult("succeeded", output=True),
+    ExecutionResult("succeeded", output="RC-9", failure="DuplicateCase"), ExecutionResult("accepted", output=["RC-9"]),
+    ExecutionResult("failed", output="RC-9"), ExecutionResult("failed", failure=object())])
+def test_an_answer_that_makes_no_sense_leaves_the_outcome_unknown(bank, monkeypatch, answer):
+    executor = bank.engine.env.executors["risk-system"]
+    real = executor.execute
+    monkeypatch.setattr(executor, "execute", lambda request: (real(request), answer)[1])
+    r = bank.engine.invoke(bank.actor("olivia"), CREATE, CASE, "k")
+    assert r["status"] == "unknown" and "output" not in r and "failure" not in r
+    assert bank.engine.invocation(bank.actor("olivia"), r["id"])["status"] == "unknown"
+    monkeypatch.setattr(executor, "execute", real)
+    settled = bank.engine.invoke(bank.actor("olivia"), CREATE, CASE, "k")
+    assert settled["status"] == "succeeded" and settled["output"].endswith("RC-0003")
+
+
+@pytest.mark.parametrize("answer,status", [
+    (ExecutionResult("succeeded", output="RC-9"), "succeeded"), (ExecutionResult("accepted"), "accepted"),
+    (ExecutionResult("succeeded", output=Ref("banking.risk.RiskCase", ("RC-9",))), "succeeded"),
+    (ExecutionResult("failed", failure="DuplicateCase"), "failed"), (ExecutionResult("failed"), "failed")])
+def test_valid_answers_are_recorded(bank, monkeypatch, answer, status):
+    use_executor(bank, monkeypatch, Recorder(answer))
+    r = bank.engine.invoke(bank.actor("olivia"), CREATE, CASE, "k")
+    assert r["status"] == status and r.get("output", "RC-9").endswith("RC-9")
 
 
 # ---------------------------------------------------------------- restricted values stay hidden
@@ -130,6 +222,57 @@ def test_filter_sees_values_supplied_by_a_second_source(bank, tmp_path):
     assert [o["ref"] for o in found] == [f"{PERSON}:C-1001"]
     ordered = bank.engine.query(olivia, PERSON, order_by=[{"property": "country"}], limit=1)["objects"]
     assert ordered[0]["ref"] == f"{PERSON}:C-1002"  # ES comes before JP and "affluent"
+
+
+ACCOUNT = "banking.shared.Account"
+
+
+@pytest.mark.parametrize("codes", [
+    {"CUR": "current", "SAV": "savings", "INV": "investment"},
+    {"CUR": "current", "C2": "current", "SAV": "savings", "INV": "investment"},  # two codes for one value
+    {"current": "savings", "CUR": "current", "SAV": "savings", "INV": "investment"},  # a value that is itself a code
+])
+def test_a_filter_finds_what_reading_the_objects_shows(bank, tmp_path, codes):
+    def edit(d):
+        next(m for m in d["mappings"] if m["object"] == ACCOUNT)["fields"]["kind"]["values"] = codes
+
+    remap(bank, tmp_path, edit)
+    bank._engine = None
+    sql(bank, "core_banking.db", *(f"UPDATE accounts SET acct_type='{v}' WHERE rowid={i}"
+                                   for i, v in enumerate(["CUR", "current", "C2", "SAV", "savings"], 1)))
+    olivia = bank.actor("olivia")
+    objects = bank.engine.query(olivia, ACCOUNT, limit=100)["objects"]
+    kinds = {o["ref"]: o["properties"]["kind"] for o in objects}
+    for where, wanted in [({"value": k}, {k}) for k in ("current", "savings", "investment")] + [
+            ({"op": "in", "value": ["current", "savings"]}, {"current", "savings"})]:
+        expected = [r for r, k in kinds.items() if k in wanted]
+        found = [bank.engine.query(olivia, ACCOUNT, [{"property": "kind"} | where], limit=1, offset=i)["objects"]
+                 for i in range(len(expected) + 1)]
+        assert sorted(o["ref"] for page in found for o in page) == sorted(expected)
+
+
+def test_a_filter_says_that_objects_with_an_invalid_code_may_be_missing(bank):
+    where = [{"property": "kind", "value": "current"}]
+    assert not bank.engine.query(bank.actor("olivia"), ACCOUNT, where)["warnings"]
+    sql(bank, "core_banking.db", "UPDATE accounts SET acct_type='SENTINEL' WHERE rowid=1")
+    r = bank.engine.query(bank.actor("olivia"), ACCOUNT, where)
+    assert any("kind" in w for w in r["warnings"]) and "SENTINEL" not in json.dumps(r)
+
+
+def test_a_source_that_ignores_case_does_not_change_the_answer(bank):
+    db = sqlite3.connect(bank.data_dir / "core_banking.db")
+    create = db.execute("SELECT sql FROM sqlite_master WHERE name='accounts'").fetchone()[0]
+    db.execute(create.replace("accounts", "copy", 1).replace("currency TEXT", "currency TEXT COLLATE NOCASE"))
+    db.execute("INSERT INTO copy SELECT * FROM accounts")
+    db.execute("DROP TABLE accounts")
+    db.execute("ALTER TABLE copy RENAME TO accounts")
+    db.execute("UPDATE accounts SET currency='eur' WHERE rowid=1")
+    db.commit()
+    assert db.execute("SELECT COUNT(*) FROM accounts WHERE currency='EUR'").fetchone() != db.execute(
+        "SELECT COUNT(*) FROM accounts WHERE currency='EUR' COLLATE BINARY").fetchone()
+    db.close()
+    found = bank.engine.query(bank.actor("olivia"), ACCOUNT, [{"property": "currency", "value": "EUR"}])["objects"]
+    assert found and {o["properties"]["currency"] for o in found} == {"EUR"}
 
 
 # ---------------------------------------------------------------- ambiguous identity
@@ -230,8 +373,6 @@ def test_row_values_never_reach_the_model(bank):
 
 
 def test_source_errors_do_not_repeat_database_messages(bank):
-    from ontyvia.errors import SourceUnavailable
-
     with pytest.raises(SourceUnavailable) as e:
         bank.environment().sources["lake"].query("SELECT CAST('SENTINEL' AS INTEGER)", [])
     assert "SENTINEL" not in str(e.value)
@@ -246,20 +387,46 @@ def test_observed_codes_are_not_a_closed_list(bank):
     assert any("OPEN" in a and "complete" in a for a in dispute.assumptions)
 
 
-@pytest.mark.parametrize("values,expected", [(["OPEN", "WON", "LOST"], "enum"), (["OPEN"], "string")])
-def test_a_documented_code_list_is_used_if_the_data_agrees(bank, values, expected):
-    documented = {"name": "Dispute", "kind": "entity", "description": "A dispute.", "synonyms": [], "identity": [],
-                  "occurredAt": "", "quote": "", "properties": [
-                      {"name": "status", "type": "enum", "required": True, "values": values, "description": ""}]}
+class Documented(Spy):
+    """A model that claims that a dispute's status is one of `values`."""
 
-    class Documented(Spy):
-        def structured(self, *a):
-            return Result({"objects": [documented]}, self.model)
+    def __init__(self, values):
+        super().__init__()
+        self.values = values
 
-    run = engineer(bank, Documented()).run(DISPUTES, bank.actor("mona"))
-    dispute = next(c for c in bank.registry.proposal(run["proposal"]).changes if c.name == "Dispute")
-    assert dispute.definition["properties"]["status"]["type"] == expected
-    assert any("does not list" in q for q in run["openQuestions"]) == (expected == "string")
+    def structured(self, *_):
+        return Result({"objects": [{
+            "name": "Dispute", "kind": "entity", "description": "A dispute.", "synonyms": [], "identity": [],
+            "occurredAt": "", "quote": "", "properties": [
+                {"name": "status", "type": "enum", "required": True, "values": self.values, "description": ""}]}]}, self.model)
+
+
+def discover_status(ws, values, text):
+    ws.library.documents["card_disputes.md"].text += f"\n\n{text}\n"
+    run = engineer(ws, Documented(values)).run(DISPUTES, ws.actor("mona"))
+    p = ws.registry.proposal(run["proposal"])
+    dispute = change(p, "Dispute")
+    return dispute, dispute.definition["properties"]["status"]["type"], ws.registry.evidence(p.id, dispute.element), run
+
+
+def test_a_documented_code_list_is_used_if_the_data_agrees(bank):
+    _, kind, evidence, _ = discover_status(bank, ["OPEN", "WON", "LOST"], "The status is open, won or lost.")
+    assert kind == "enum"
+    assert any(e["field"] == "properties.status" and "won or lost" in e["excerpt"] for e in evidence)
+
+
+def test_a_code_list_that_the_data_contradicts_needs_a_decision(bank):
+    dispute, kind, evidence, run = discover_status(bank, ["WON", "LOST"], "The status is won or lost.")
+    assert (kind, dispute.support) == ("string", "conflicting")
+    assert any("does not list" in q for q in run["openQuestions"])
+    assert [e["excerpt"] for e in evidence if e["stance"] == "contradicts"] == ["The status is won or lost."]
+
+
+@pytest.mark.parametrize("text", ["", "The status is open, won or lost.", "The status can be invented.",
+                                  "The status is open or won.\n\nA lost or invented card is another matter."])
+def test_a_code_list_that_no_passage_gives_is_not_used(bank, text):
+    _, kind, _, run = discover_status(bank, ["OPEN", "WON", "LOST", "INVENTED"], text)
+    assert kind == "string" and any("only allowed values" in q for q in run["openQuestions"])
 
 
 @pytest.mark.parametrize("change,target,expected", [
@@ -371,15 +538,29 @@ def test_a_person_who_changes_a_definition_answers_for_it(bank):
     assert "document" in current()
 
 
-@pytest.mark.parametrize("edit,support", [({"description": "Reworded."}, "conflicting"),
-                                          ({"targetCardinality": "0..1"}, "supported")])
-def test_a_conflict_lasts_until_the_disputed_part_changes(bank, edit, support):
+@pytest.mark.parametrize("edit,support", [
+    ({"description": "Reworded."}, "conflicting"), ({"targetCardinality": "0..1"}, "supported"),
+    ({"targetCardinality": "1..n"}, "conflicting")])
+def test_a_conflict_lasts_until_the_definition_agrees_with_the_evidence(bank, edit, support):
     p = disputes_proposal(bank)
     involves = change(p, "involves")
     assert involves.support == "conflicting"
     p = bank.registry.amend(bank.actor("mona"), p.id, [involves.model_copy(
         update={"definition": involves.definition | edit})])
     assert change(p, "involves").support == support
+
+
+def test_an_assumption_needs_a_reason_to_be_accepted(bank):
+    p = bank.registry.propose(bank.actor("risk-agent"), "t", [
+        Change(namespace="banking.disputes", op="configure", definition={"description": "Disputes"}, assumptions=["Requested"]),
+        Change(namespace="banking.disputes", kind="objectType", name="Merchant", definition=CHEESE, assumptions=["A guess"])])
+    assert change(p, "Merchant").support == "inferred"
+    bank.registry.submit(bank.actor("mona"), p.id)
+    rafael = bank.actor("rafael")
+    with pytest.raises(InvalidRequest, match="Merchant"):
+        bank.registry.review(rafael, p.id, "approve", "ok")
+    p = bank.registry.review(rafael, p.id, "approve", "ok", {"banking.disputes.Merchant": "Confirmed by the card team"})
+    assert p.status == "approved"
 
 
 def test_state_from_before_evidence_was_bound_can_still_be_opened(tmp_path):
@@ -392,7 +573,7 @@ def test_state_from_before_evidence_was_bound_can_still_be_opened(tmp_path):
     db.close()
     for _ in range(2):  # the second time, nothing is left to upgrade
         store = Store(tmp_path / "old.db")
-        assert "definition" in {r["name"] for r in store.all("PRAGMA table_info(evidence)")}
+        assert {"definition", "expects"} <= {r["name"] for r in store.all("PRAGMA table_info(evidence)")}
         store.db.close()
 
 
@@ -418,5 +599,49 @@ def test_a_to_one_link_with_two_targets_is_unknown(bank, tmp_path):
 def test_evidence_of_unknown_age_is_not_called_outdated_but_does_not_count(bank):
     p = disputes_proposal(bank)
     bank.store.run("UPDATE evidence SET definition=NULL WHERE proposal_id=?", p.id)
-    assert {e["current"] for e in bank.registry.evidence(p.id)} == {None}
+    assert {e["current"] for e in bank.registry.evidence(p.id) if e["stance"] == "supports"} == {None}
     assert change(bank.registry.validate(p.id), "Merchant").support == "unsupported"
+
+
+def fail_when(monkeypatch, provider, condition):
+    real = provider.fetch
+
+    def fetch(asset, columns, where=(), *args, **kwargs):
+        if condition(where):
+            raise SourceUnavailable("Part of the source is unavailable")
+        return real(asset, columns, where, *args, **kwargs)
+
+    monkeypatch.setattr(provider, "fetch", fetch)
+
+
+def test_a_to_one_link_is_unknown_while_another_source_may_hold_a_second(bank, tmp_path, monkeypatch):
+    def edit(d):
+        concerns = next(m for m in d["relationships"] if m["relationship"] == "banking.risk.concerns")
+        d["relationships"].append(concerns | {"source": "invest", "asset": "orders", "sourceKey": {"field": "order_no"},
+                                              "targetKey": {"field": "customer_id"}})
+
+    remap(bank, tmp_path, edit)
+    bank._engine = None
+    marcus, case = bank.actor("marcus"), "banking.risk.RiskCase:RC-0001"
+
+    def result():
+        return bank.engine.evaluate_rule(marcus, "banking.risk.CaseConcernsCustomer", {"riskCase": case})["result"]
+
+    assert result() == "satisfied"
+    fail_when(monkeypatch, bank.engine.env.sources["invest"], lambda where: True)
+    assert result() == "indeterminate"
+    links = bank.engine.traverse(marcus, case, "concerns")
+    assert links["total"] == 1 and not links["complete"]
+
+
+def test_no_action_takes_an_object_whose_type_is_not_certain(bank, monkeypatch):
+    # The key is a person's, but the companies cannot be searched for the same key.
+    fail_when(monkeypatch, bank.engine.env.sources["core"], lambda where: any(c.value == "O" for c in where))
+    olivia = bank.actor("olivia")
+    for call in (lambda: bank.engine.check(olivia, CREATE, CASE), lambda: bank.engine.invoke(olivia, CREATE, CASE, "k")):
+        with pytest.raises(SourceUnavailable):
+            call()
+    shown = bank.engine.get(olivia, CASE["customer"])  # looking at it stays possible
+    assert shown["type"] == PERSON and shown["warnings"]
+    named = CASE | {"customer": f"{PERSON}:C-1001"}  # and so does naming the exact type
+    assert bank.engine.check(olivia, CREATE, named)["executable"]

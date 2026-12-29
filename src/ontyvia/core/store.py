@@ -20,7 +20,8 @@ CREATE TABLE IF NOT EXISTS releases (
 CREATE TABLE IF NOT EXISTS proposals (id TEXT PRIMARY KEY, body TEXT, status TEXT, created_at TEXT);
 CREATE TABLE IF NOT EXISTS evidence (
   id TEXT PRIMARY KEY, proposal_id TEXT, element TEXT, field TEXT, stance TEXT, source_kind TEXT,
-  source TEXT, locator TEXT, source_version TEXT, excerpt TEXT, produced_by TEXT, created_at TEXT, definition TEXT);
+  source TEXT, locator TEXT, source_version TEXT, excerpt TEXT, produced_by TEXT, created_at TEXT, definition TEXT,
+  expects TEXT);
 CREATE TABLE IF NOT EXISTS invocations (
   id TEXT PRIMARY KEY, action TEXT, actor TEXT, idempotency_key TEXT, request_hash TEXT,
   status TEXT, body TEXT, created_at TEXT, UNIQUE (action, actor, idempotency_key));
@@ -53,8 +54,9 @@ class Store:
         self.db = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
         self.db.row_factory = sqlite3.Row
         self.db.executescript(SCHEMA)
-        if "definition" not in {r["name"] for r in self.db.execute("PRAGMA table_info(evidence)")}:
-            self.db.execute("ALTER TABLE evidence ADD COLUMN definition TEXT")  # state created before 2026-12-28
+        for column in ("definition", "expects"):  # added on 2026-12-28 and 2026-12-29
+            if column not in {r["name"] for r in self.db.execute("PRAGMA table_info(evidence)")}:
+                self.db.execute(f"ALTER TABLE evidence ADD COLUMN {column} TEXT")
         self.lock = threading.RLock()
         self._depth = 0
 

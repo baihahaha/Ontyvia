@@ -1,6 +1,6 @@
 # Progress and Test Log
 
-**Updated:** 2026-12-28
+**Updated:** 2026-12-29
 
 What has been built, how it was tested, and what remains untested. The reasons behind design choices are in [Decisions and Open Questions](decisions-and-open-questions.md). Newest entries come first in each section.
 
@@ -17,9 +17,39 @@ What has been built, how it was tested, and what remains untested. The reasons b
 
 ## 2. What was done
 
+### 2026-12-29: fixes after the second architecture review
+
+The second review showed that C1, C4, C6 and C7 had been fixed only in part. Its findings were reproduced first and are now covered by tests in `tests/test_safety.py`.
+
+| ID | Fixed |
+|---|---|
+| R1 (C1) | Filters find objects whose source holds the translated value instead of the code. A source that ignores case no longer changes the answer, and a warning says when objects with an invalid code may be missing. |
+| R2 (C4) | An unknown outcome is no longer repeated against a changed Action or another system, or without an approval that is now needed (D26) |
+| R3 (C6) | Assumptions need a reviewer's reason (D28). A conflict no longer disappears when the disputed value is replaced by another wrong one (D23). |
+| R4 (C7) | One match no longer counts as certain while another source or type could not be searched (D25) |
+| R7 (N2) | A list of allowed values needs a passage that names them all (D29) |
+| C9 | Answers of an executing system are checked, and one that makes no sense leaves the outcome unknown (D27). An empty answer no longer leaves the Action "executing" for good. |
+
+Limits that remain:
+
+- An unknown outcome that may not be repeated is settled by a person outside Ontyvia. There is no command to record the result, and no status lookup in the executing system.
+- Repeating a request does not check the `precheck` rules again, because the first attempt may already have changed the data they read.
+- A target is recognized by its configuration in `sources.yaml`. A change behind the same configuration goes unnoticed.
+- Evidence is tied to a whole definition, not to each claim in it. Whether a passage gives a complete list of values is for the reviewer to judge.
+
+Still open:
+
+| ID | Finding |
+|---|---|
+| R5 | Looking up an object through an Interface can reveal the type of an object the caller may not read. Before real data. |
+| R6 | Agent steps are masked but have no classification check of their own. No leak was found: a confidential document is blocked when it is read. Before real data. |
+| C8 | Mapping changes take effect only after a restart |
+| C10 | The AI modules are loaded, and sqlite-vec is required, even when AI is not used |
+| N4 | The model receives all existing Object Types, which will not scale to a large ontology |
+
 ### 2026-12-28: fixes after an external architecture review
 
-An external review listed 16 findings. The ones below were reproduced first and are now covered by tests in `tests/test_safety.py`. The IDs are the review's.
+An external review listed 16 findings. The ones below were reproduced first and are covered by tests in `tests/test_safety.py`. The IDs are the review's. C1, C4, C6, C7 and N2 were completed on 2026-12-29.
 
 | ID | Fixed |
 |---|---|
@@ -33,15 +63,6 @@ An external review listed 16 findings. The ones below were reproduced first and 
 | N5 | Invalid agent requests fail cleanly, a run always ends with a status, and an outdated draft cannot be proposed |
 | C6 | Evidence no longer counts after the definition it backed has changed (D23) |
 | C7 | A "to-one" link with several targets is unknown to rules, not the first one found (D24) |
-
-Still open:
-
-| ID | Finding |
-|---|---|
-| C8 | Mapping changes take effect only after a restart |
-| C9 | Outputs and statuses returned by an Action's executor are not fully checked |
-| C10 | The AI modules are loaded, and sqlite-vec is required, even when AI is not used |
-| N4 | The model receives all existing Object Types, which will not scale to a large ontology |
 
 ### 2026-12-28: first test with a real model
 
@@ -60,14 +81,14 @@ Still open:
 
 ## 3. Automated tests
 
-**Last run 2026-12-28: 173 passed, 0 failed.** The code style check (Ruff) also passes. These tests use no real model and need no key.
+**Last run 2026-12-29: 208 passed, 0 failed.** The code style check (Ruff) also passes. These tests use no real model and need no key.
 
 | Suite | Passed | Covers |
 |---|---|---|
 | `tests/test_core.py` | 62 | Expression language, validation, compatibility, review and publishing, rollback, history that cannot be rewritten, core without any AI module |
 | `tests/test_runtime.py` | 49 | Objects across sources, filters, unknown values when a source is down, permissions, Actions, approval, duplicate and concurrent requests, recovery, the consumer example |
 | `tests/test_ai.py` | 22 | Discovery, evidence checks, blocking and masking of content, model adapters against simulated responses, vector search, HTTP API |
-| `tests/test_safety.py` | 40 | Approval after changes, outdated evidence, contradicting links, hidden values, filters across sources, duplicate keys, what a model may see, invalid agent requests |
+| `tests/test_safety.py` | 75 | Approval after changes, unknown outcomes, answers of executing systems, outdated and contradicting evidence, invented value lists, contradicting or incomplete links, hidden values, filters, duplicate keys, what a model may see, invalid agent requests |
 
 Run them with `uv run --all-extras pytest`.
 
@@ -87,6 +108,7 @@ Input: one short document and two small tables about card disputes. The document
 - Relationships were also correct in three runs on the sanctions policy, which was not used to improve the instructions.
 - The confidential case note was blocked before anything was sent.
 - After the review fixes, three more runs gave the same quality: cardinalities and the conflict were right in all three, and all rules and Actions were valid in two.
+- Not repeated since the changes of 2026-12-29, which affect lists of allowed values and conflicts.
 - Cost: 0.08 USD for all runs, about half a cent per agent run.
 
 ### Prototype, 2026-12-26

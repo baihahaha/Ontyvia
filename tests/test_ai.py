@@ -251,7 +251,10 @@ def test_api_full_story(api):
     p = run["proposal"]
     assert status == 200 and api(f"proposals/{p}/submit", "mona", {})[0] == 200
     assert api(f"proposals/{p}/review", "rafael", {"decision": "approve"})[0] == 400
-    accepted = {"banking.disputes.involves": "Old records lack a merchant"}
+    proposed = api(f"proposals/{p}", "rafael")[1]["changes"]
+    accepted = {f"banking.disputes.{c['name']}": "Agreed with the card team" for c in proposed
+                if c["kind"] and c["support"] != "supported"}
+    assert "banking.disputes.involves" in accepted
     assert api(f"proposals/{p}/review", "rafael", {"decision": "approve", "accepted": accepted})[0] == 200
     assert api(f"proposals/{p}/publish", "rafael", {})[1]["released"] == {"banking.disputes": "1.0.0"}
     assert api("query", body={"type": "banking.risk.RiskCase"})[0] == 200  # the running deployment is unaffected

@@ -272,6 +272,8 @@ An Action Type is the contract for a permitted business operation. Ontyvia defin
 
 Every invocation carries an idempotency key supplied by the caller, so a repeated request is recognized.
 
+**Unknown outcome.** If the executing system does not answer, or its answer does not fit the Action's contract, the outcome is `unknown`. Repeating the request settles it, but only while the Action, its dependencies and the system behind it are unchanged. Otherwise the request is not sent again and someone has to check in that system.
+
 **Declared effects.** An effect states `creates`, `updates` or `deletes` for an Object Type (with the properties affected), or `links` or `unlinks` for a Relationship Type. Effects tell a person or agent what will happen before the call, support impact analysis, and show which cached data becomes stale. They are declarations: Ontyvia does not write the change itself.
 
 **Enforcement of preconditions [D6].** State can change between Ontyvia's check and the actual execution. Each precondition therefore says who guarantees it:
@@ -389,9 +391,9 @@ Each proposed definition has a support status:
 | `conflicting` | Sources disagree |
 | `unsupported` | No basis found yet |
 
-Evidence applies to the definition it was given for. When the definition changes, earlier support is kept as outdated and no longer counts. A contradiction remains until the disputed part changes.
+Evidence applies to the definition it was given for. When the definition changes, earlier support is kept as outdated and no longer counts. A contradiction remains until the definition agrees with the contradicting evidence, or a reviewer accepts the conflict with a reason.
 
-An LLM's explanation or confidence score is not Evidence. A `conflicting` or `unsupported` definition can be published only if a reviewer accepts it explicitly and gives a reason.
+An LLM's explanation or confidence score is not Evidence. A definition that is not `supported` can be published only if a reviewer accepts it explicitly and gives a reason. The namespace settings that repeat a requester's own input are exempt when they are `inferred`.
 
 ## 10. What the Ontology Requires of LLM and Agent Interfaces
 

@@ -131,13 +131,16 @@ class Engine:
             raise NotFound(f"No Object Type or Interface {name!r}")
         return name
 
-    def resolve(self, ctx: Context, text: str | Ref) -> Ref:
-        """Parse a reference; an interface-typed one is resolved to the concrete type."""
+    def resolve(self, ctx: Context, text: str | Ref, certain=False) -> Ref:
+        """Parse a reference; an interface-typed one is resolved to the concrete type.
+
+        `certain` refuses a match while another type that may hold the same key cannot be searched.
+        """
         ref = text if isinstance(text, Ref) else Ref.parse(text)
         self._type(ref.type)
         if ref.type in self.catalog.elements["interface"]:
             found, complete = ctx.session.concrete(ref.type, [ref.key])
-            if ref.key not in found:
+            if ref.key not in found or (certain and not complete):
                 if (ref.type, ref.key) in ctx.session.ambiguous:
                     raise Conflict(f"{ref} exists as more than one type")
                 if not complete:
@@ -151,7 +154,7 @@ class Engine:
     def _parse(self, ctx: Context, actor: Actor, name: str, t: T, raw):
         try:
             if t.name == "object-ref":
-                ref = self.resolve(ctx, raw)
+                ref = self.resolve(ctx, raw, certain=True)
                 if not self.catalog.assignable(T("object-ref", ref.type), t):
                     raise InvalidRequest(f"{name} must be a {t.arg}")
                 if not self.policy.can_read_type(actor, ref.type):
@@ -459,7 +462,8 @@ class Engine:
         d = self.deployment
         grounding = [m.model_dump(mode="json") for m in d.mappings if m.object in seen]
         grounding += [m.model_dump(mode="json") for m in d.relationships if m.relationship in seen]
-        bound = {k: v for k, v in {**d.functions, **d.actions}.items() if k in seen}
+        bound = {k: v for k, v in d.functions.items() if k in seen}
+        bound |= {k: [v, self.env.targets.get(v)] for k, v in d.actions.items() if k in seen}
         return hashlib.sha256(json.dumps([seen, grounding, bound], sort_keys=True, default=str).encode()).hexdigest()
 
     def _preconditions(self, ctx: Context, action: str, args: dict) -> list[dict]:
@@ -505,8 +509,7 @@ class Engine:
             self.store.audit(actor.id, "action.denied", action, reason=decision.reason, parameters=params)
             raise Forbidden(f"You cannot invoke {action}: {decision.reason}")
         if existing:
-            # The outcome was never learned. The executor recognizes the key, so asking again is safe.
-            return self._execute(json.loads(existing["body"]), args, from_status="unknown")
+            return self._settle(json.loads(existing["body"]), args, decision.effect)
 
         results = self._preconditions(ctx, action, args)
         body = {"id": f"I-{uuid.uuid4().hex[:10]}", "action": action, "actor": actor.dump(), "parameters": params,
@@ -529,6 +532,20 @@ class Engine:
         self.store.audit(actor.id, f"action.{body['status']}", body["id"], action=action,
                          **({"parameters": params, "preconditions": results} if definition.audit_level == "full" else {}))
         return self._execute(body, args) if body["status"] == "executing" else body
+
+    def _settle(self, body: dict, args: dict, effect: str) -> dict:
+        """Ask again for an outcome that was never learned.
+
+        The executor recognizes the key, so that is safe, but only for the same request to the same system.
+        """
+        changed = body.get("contract") != self.contract(body["action"])
+        if not changed and (effect == "allow" or body.get("approval", {}).get("approved")):
+            return self._execute(body, args, from_status="unknown")
+        reason = ("the action, something it depends on, or the system behind it has changed" if changed
+                  else "it now needs an approval that it never had")
+        self.store.audit(body["actor"]["id"], "action.not-repeated", body["id"], reason=reason)
+        return body | {"replayed": True, "message": f"The outcome is unknown, and the request was not sent again because "
+                                                    f"{reason}. Check in the executing system whether it took effect."}
 
     def recover(self) -> int:
         """After a crash, actions that were in flight have an unknown outcome. Call only when nothing is running."""
@@ -558,6 +575,7 @@ class Engine:
                                    f"{body['actor']['id']}:{body['idempotencyKey']}", enforce)
         try:
             result = self.env.executors[self.deployment.actions[action]].execute(request)
+            output = self._output(definition, action, result)
         except Exception as e:
             # The system may or may not have acted. Say so instead of guessing.
             result = None
@@ -565,12 +583,12 @@ class Engine:
                                                      "Send the same request again to find out."}
             self.store.audit(body["actor"]["id"], "action.unknown", body["id"], action=action, error=repr(e))
         if result:
-            body |= {"status": result.status, "message": result.message}
+            body |= {"status": result.status, "message": str(result.message or "")}
             body |= {"failure": result.failure} if result.failure else {}
             if result.failure and result.failure not in definition.failures:
                 body["warnings"] = [*body["warnings"], f"{result.failure} is not a declared failure of {action}"]
-            if result.output is not None:
-                body["output"] = self._output(definition, action, result)
+            if output is not None:
+                body["output"] = output
             body["completedAt"] = now()
             self.store.audit(body["actor"]["id"], f"action.{result.status}", body["id"], action=action,
                              output=body.get("output"), failure=result.failure)
@@ -578,10 +596,34 @@ class Engine:
         return body
 
     def _output(self, definition, action, result: ExecutionResult):
+        """The declared output, as JSON. Raises if the answer as a whole cannot be trusted: after a request was sent,
+        an answer that makes no sense proves neither success nor failure."""
+        if not isinstance(result, ExecutionResult) or result.status not in ("succeeded", "failed", "accepted"):
+            raise ValueError("The answer has no known status")
+        if not isinstance(result.failure, str | None):
+            raise ValueError("The failure is not a name")
+        if result.failure and result.status != "failed" or result.status == "failed" and result.output is not None:
+            raise ValueError("The answer reports both success and failure")
         t = definition.output and self.catalog.parse_type(definition.output, self.catalog.namespace_of(action))
-        if t and t.name == "object-ref" and not isinstance(result.output, Ref):
-            return str(Ref(t.arg, (str(result.output),)))
-        return to_json(result.output)
+        if not t or result.status == "failed" or (result.output is None and result.status == "accepted"):
+            return None
+        return self._typed(t, result.output)
+
+    def _typed(self, t: T, raw):
+        if t.is_collection:
+            if not isinstance(raw, list | tuple):
+                raise ValueError(f"The output is not a {t}")
+            return [self._typed(T("object-ref", t.arg) if t.name == "object-set" else t.arg, x) for x in raw]
+        if t.name == "object-ref":
+            if isinstance(raw, str | int) and not isinstance(raw, bool) and str(raw).strip():
+                raw = Ref(t.arg, (str(raw),))
+            if not isinstance(raw, Ref) or not self.catalog.assignable(T("object-ref", raw.type), t):
+                raise ValueError(f"The output is not a {t}")
+            return str(raw)
+        if raw is None or isinstance(raw, bool) != (t.name == "boolean") or (
+                t.name in ("string", "enum") and not isinstance(raw, str)):
+            raise ValueError(f"The output is not a {t}")
+        return to_json(convert(raw, Property(type=t.name, values=list(t.values or ()))))
 
     def decide(self, actor: Actor, invocation_id: str, approve: bool, comment: str = "") -> dict:
         """Approve or reject a pending invocation. Conditions are checked again before execution."""

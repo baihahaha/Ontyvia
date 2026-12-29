@@ -495,9 +495,8 @@ class Evaluator:
             if isinstance(base, Items):
                 found.complete = found.complete and base.complete
             elif node.to_one:
-                if found:
-                    return found[0]
-                return None if found.complete else UNKNOWN
+                # While part of the links cannot be read, the one found may not be the only one.
+                return UNKNOWN if not found.complete else found[0] if found else None
             return found
         if isinstance(base, Items):
             self.env.prefetch(list(base))

@@ -23,7 +23,7 @@ OPS = {"eq": "=", "lt": "<", "le": "<=", "gt": ">", "ge": ">="}
 @dataclass
 class Condition:
     column: str
-    op: str  # eq, lt, le, gt, ge, in
+    op: str  # eq, lt, le, gt, ge, in, not-in (which skips empty values)
     value: Any
 
 
@@ -122,6 +122,9 @@ class SqlProvider(MetadataProvider, DataAccessProvider):
                 if not c.value:
                     return []
                 clauses.append(f"{column} IN ({', '.join('?' * len(c.value))})")
+                args += [self.bind(self._coerce(asset, c.column, v)) for v in c.value]
+            elif c.op == "not-in":
+                clauses.append(f"{column} NOT IN ({', '.join('?' * len(c.value))})")
                 args += [self.bind(self._coerce(asset, c.column, v)) for v in c.value]
             else:
                 clauses.append(f"{column} {OPS[c.op]} ?")

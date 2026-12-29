@@ -324,7 +324,11 @@ class ReadSession:
                 return None
             return f
 
-        conditions, complete = self._constant(m), True
+        def raw(f, wanted):
+            """Every source value that converts to one of `wanted`. A value without a translation stands for itself."""
+            return [k for k, v in f.values.items() if v in wanted] + [v for v in wanted if v not in f.values]
+
+        conditions, complete, coded = self._constant(m), True, []
         for name, op, value in where:
             f = pushable(name)
             values = value if op == "in" else [value]
@@ -332,10 +336,18 @@ class ReadSession:
                     f.values and op not in ("eq", "in")):
                 complete = False
                 continue
+            if props[name].type == "enum":
+                coded.append((name, f))
             if f.values:
-                values = [k for k, v in f.values.items() if v in values] + [v for v in values if v not in f.values.values()]
-                op = "in"
+                values, op = raw(f, values), "in"
             conditions.append(Condition(f.column, op, values if op == "in" else values[0]))
+        columns = {f.column for _, f in coded}
+        for name, f in coded:
+            # The source just skips a code that means nothing here, but whether that object matches is unknown.
+            invalid = Condition(f.column, "not-in", raw(f, props[name].values))
+            if provider.fetch(m.asset, [f.column], [*(c for c in conditions if c.column not in columns), invalid], limit=1):
+                self.warn(f"Some {object_type} objects have an invalid {name}, so they may be missing here",
+                          object_type, prop=name)
         order = [(pushable(n, True), desc) for n, desc in order_by]
         paged = (complete and limit is not None and m.identity.method != "linked" and all(f for f, _ in order))
         tie = [(c, False) for c in m.identity.columns]
@@ -346,7 +358,10 @@ class ReadSession:
             rows = provider.fetch(m.asset, self._columns(m), conditions,
                                   [(f.column, d) for f, d in order] + tie, limit + skip, offset - skip)
             records = self._records(object_type, rows)
-            if len(records) == len(rows) and not any((object_type, r.ref.key) in self.ambiguous for r in records):
+            # A source may compare more loosely, for example ignoring case.
+            exact = all(r.values[n] in v if op == "in" else r.values[n] == v
+                        for r in records for n, op, v in where if op in ("eq", "in"))
+            if exact and len(records) == len(rows) and not any((object_type, r.ref.key) in self.ambiguous for r in records):
                 return records[skip:], True
         rows = provider.fetch(m.asset, self._columns(m), conditions, tie, SCAN_LIMIT + 1)
         if len(rows) > SCAN_LIMIT:

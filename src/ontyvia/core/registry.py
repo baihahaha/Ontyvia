@@ -51,6 +51,7 @@ class Evidence(Model):
     element: str
     field: str = ""
     stance: Literal["supports", "contradicts"] = "supports"
+    expects: str = Field("", description="For a contradiction: the value of `field` that would settle it")
     source_kind: Literal["document", "schema", "sample", "profile", "statement"]
     source: str
     locator: str = ""
@@ -175,24 +176,22 @@ class Registry:
             changes = {c.element: c for c in self.proposal(proposal_id).changes}
             for r in rows:
                 # None: recorded before evidence was bound to a definition, so nobody can tell.
-                r["current"] = None if r["definition"] is None else self._applies(r, changes.get(r["element"]))
+                r["current"] = (None if r["definition"] is None and r["stance"] == "supports"
+                                else self._applies(r, changes.get(r["element"])))
         return rows
 
     @staticmethod
-    def _claim(change: Change | None, stance: str, field: str) -> str:
-        """Fingerprint of what the evidence is about: the disputed field, or otherwise the whole definition."""
+    def _applies(e: dict, change: Change | None) -> bool:
+        """Support ends when the definition changes. A contradiction ends only when the definition agrees with it:
+        a different value may be just as wrong."""
         if not change:
-            return ""
+            return False
+        if e["stance"] == "supports":
+            return e["definition"] == _fingerprint(change.definition)
         value = change.definition
-        for part in field.split(".") if stance == "contradicts" and field else ():
+        for part in e["field"].split("."):
             value = value.get(part) if isinstance(value, dict) else None
-        return _fingerprint(value)
-
-    def _applies(self, e: dict, change: Change | None) -> bool:
-        """Support ends when the definition changes. A contradiction ends only when the disputed field does."""
-        if e["stance"] == "contradicts" and not e["field"]:
-            return change is not None
-        return change is not None and e["definition"] == self._claim(change, e["stance"], e["field"])
+        return not e["expects"] or value != e["expects"]
 
     def validate(self, proposal_id: str) -> Proposal:
         return self._check(self.proposal(proposal_id))
@@ -208,14 +207,16 @@ class Registry:
 
     def review(self, actor: Actor, proposal_id: str, decision: Literal["approve", "reject", "request-changes"],
                comment: str = "", accepted: dict[str, str] | None = None) -> Proposal:
-        """`accepted` maps each unsupported or conflicting element to the reason for accepting it."""
+        """`accepted` maps each element that is not supported to the reason for accepting it."""
         with self.store.transaction():
             p = self.proposal(proposal_id)
             self._require_reviewer(actor, p)
             if p.status != "in-review":
                 raise Conflict(f"Proposal {p.id} is {p.status}, not in-review")
             if decision == "approve":
-                weak = [c.element for c in p.changes if c.support in ("unsupported", "conflicting")]
+                # Inferred namespace settings only repeat what the requester of a run asked for.
+                weak = [c.element for c in p.changes if c.support in ("unsupported", "conflicting")
+                        or c.support == "inferred" and c.op != "configure"]
                 missing = [e for e in weak if not (accepted or {}).get(e, "").strip()]
                 if missing:
                     raise InvalidRequest("Give a reason for accepting definitions without support: "
@@ -290,9 +291,10 @@ class Registry:
         if e.source_kind == "statement" and actor.type != "person":
             raise InvalidRequest("Only a person's statement counts as statement evidence")
         change = next((c for c in p.changes if c.element == e.element), None)
-        self.store.run("INSERT INTO evidence VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)", f"E-{uuid.uuid4().hex[:10]}", p.id,
+        self.store.run("INSERT INTO evidence VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)", f"E-{uuid.uuid4().hex[:10]}", p.id,
                        e.element, e.field, e.stance, e.source_kind, e.source, e.locator, e.source_version,
-                       e.excerpt[:1000], e.produced_by or actor.id, now(), self._claim(change, e.stance, e.field))
+                       e.excerpt[:1000], e.produced_by or actor.id, now(),
+                       _fingerprint(change.definition) if change else "", e.expects)
 
     def _state_evidence(self, p: Proposal, actor: Actor, changes: list[Change] | None = None):
         """A definition written by a person is backed by that person's statement."""

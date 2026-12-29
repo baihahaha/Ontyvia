@@ -90,8 +90,13 @@ Each has a working answer, so nothing is blocked. The ones worth settling first 
 | D20 | Contradicting rows for one business key make the object ambiguous: its other properties are unknown and no Action can take it as input. Exact copies of a row are harmless. | Picking a row would be a guess. |
 | D21 | Codes observed in data become a string plus an assumption. A closed list needs a document or a reviewer. | What occurs in a sample is not everything that is allowed. |
 | D22 | Everything Ontyvia adds to a model call is masked, including instructions and tool results. Warnings and errors never repeat source values, and people see only warnings about data they can read. | Messages were a way around the permissions. |
-| D23 | Evidence supports exactly the definition it was given for. After a change it is shown as outdated and no longer counts; a person who changes a definition backs it with their own statement. A contradiction stays until the disputed part itself changes. | Old evidence must not vouch for new content, and rewording must not hide a conflict. |
+| D23 | Evidence supports exactly the definition it was given for. After a change it is shown as outdated and no longer counts; a person who changes a definition backs it with their own statement. A contradiction stays until the definition agrees with the evidence, or a reviewer accepts the conflict with a reason (tightened 2026-12-29). | Old evidence must not vouch for new content, and neither rewording nor another wrong value may hide a conflict. |
 | D24 | If the ontology allows one link and the data has several, logic treats the link as unknown. The links stay visible, with a warning. | Picking one would be a guess. |
+| D25 | A single match counts as certain only if everything that could hold a second one was searched. Otherwise a "to-one" link is unknown to logic, and no Rule, Function or Action accepts an object given only by its Interface. Viewing stays possible. | An unavailable source must not make a guess look like a fact. |
+| D26 | An unknown outcome is asked for again only with the same Action to the same system. If either has changed, or an approval is now needed that was never given, nothing is sent. | A repeat elsewhere could carry out the operation twice. |
+| D27 | An executor's answer that does not fit the Action's contract means the outcome is unknown, not succeeded or failed. | The system may have acted, whatever it answered. |
+| D28 | A reviewer must give a reason for every definition that is not supported, including inferred ones. | Labeling a guess as an assumption must not avoid the review. |
+| D29 | A closed list of values from a document needs one passage that names all of them. If the data has other codes, the definition is conflicting. | A model may invent or complete a list. |
 
 ### Technology, for the prototype only
 

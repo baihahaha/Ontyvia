@@ -6,7 +6,9 @@ Connection details live in a separate sources file.
 
 from __future__ import annotations
 
+import hashlib
 import importlib
+import json
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -106,7 +108,10 @@ class ExecutionResult:
 
 
 class ExecutionAdapter(ABC):
-    """Calls the system that changes business state. Must be idempotent per idempotency_key."""
+    """Calls the system that changes business state. Must be idempotent per idempotency_key.
+
+    An answer that does not fit the action's contract is treated as an unknown outcome.
+    """
 
     @abstractmethod
     def execute(self, request: ExecutionRequest) -> ExecutionResult: ...
@@ -116,8 +121,9 @@ class Environment:
     """Connections of one environment: data sources, executors and external functions."""
 
     def __init__(self, sources: dict[str, SqlProvider], executors: dict[str, ExecutionAdapter] = {},
-                 functions: dict[str, Any] = {}):
+                 functions: dict[str, Any] = {}, targets: dict[str, str] = {}):
         self.sources, self.executors, self.functions = sources, dict(executors), dict(functions)
+        self.targets = dict(targets)  # executor -> fingerprint of its configuration, to notice that it points elsewhere
 
     @classmethod
     def load(cls, path: Path, data_dir: Path) -> Environment:
@@ -130,7 +136,9 @@ class Environment:
         sources = {n: PROVIDERS[s["provider"]](data_dir / s["path"]) for n, s in config["sources"].items()}
         executors = {n: resolve(e["adapter"])(data_dir) for n, e in config.get("executors", {}).items()}
         functions = {n: resolve(f) for n, f in config.get("functions", {}).items()}
-        return cls(sources, executors, functions)
+        targets = {n: hashlib.sha256(json.dumps(e, sort_keys=True, default=str).encode()).hexdigest()
+                   for n, e in config.get("executors", {}).items()}
+        return cls(sources, executors, functions, targets)
 
 
 def load_deployment(path: Path) -> Deployment:
