@@ -1,0 +1,96 @@
+namespace: lending.origination
+description: Applications for personal loans
+objectTypes:
+  LoanApplication:
+    description: A request by one or two people to borrow money.
+    identity: [applicationNumber]
+    properties:
+      applicationNumber: { type: string, required: true }
+      requestedAmount: { type: decimal, required: true }
+      termMonths: { type: integer, required: true, unit: month }
+      purpose: { type: string }
+      submittedOn: { type: date, required: true }
+      status: { type: enum, values: [submitted, in assessment, approved, declined, withdrawn], required: true }
+  Applicant:
+    description: A person who asks for a loan.
+    synonyms: [borrower]
+    identity: [nationalIdNumber]
+    properties:
+      nationalIdNumber: { type: string, required: true }
+      name: { type: string, required: true }
+      monthlyIncome: { type: decimal }
+      monthlyDebtPayments: { type: decimal }
+  CreditReport:
+    kind: event
+    description: A statement from the credit bureau about one applicant at a given moment.
+    identity: [reportNumber]
+    occurredAt: obtainedAt
+    properties:
+      reportNumber: { type: string, required: true }
+      score: { type: integer }
+      obtainedAt: { type: timestamp, required: true }
+  Offer:
+    description: The terms on which the bank is willing to lend.
+    identity: [offerNumber]
+    properties:
+      offerNumber: { type: string, required: true }
+      interestRate: { type: decimal, required: true }
+      validUntil: { type: date, required: true }
+relationshipTypes:
+  madeBy:
+    description: The people who ask for the loan.
+    source: LoanApplication
+    target: Applicant
+    inverseName: makes
+    sourceCardinality: 0..n
+    targetCardinality: 1..n
+  isAbout:
+    description: The applicant a credit report describes.
+    source: CreditReport
+    target: Applicant
+    inverseName: describedBy
+    sourceCardinality: 0..n
+    targetCardinality: 1..1
+  answers:
+    description: The application an offer responds to.
+    source: Offer
+    target: LoanApplication
+    inverseName: receives
+    sourceCardinality: 0..1
+    targetCardinality: 1..1
+rules:
+  AmountWithinLimits:
+    description: The requested amount must be between 1,000 and 50,000 euros.
+    parameters: { application: object-ref<LoanApplication> }
+    condition: application.requestedAmount >= 1000 && application.requestedAmount <= 50000
+    message: The requested amount is outside the limits.
+  AffordableDebt:
+    description: Monthly debt payments may not be more than 40% of monthly income.
+    parameters: { applicant: object-ref<Applicant> }
+    condition: applicant.monthlyDebtPayments <= applicant.monthlyIncome * 0.4
+    message: The applicant's debts are too high for their income.
+  OfferIsValid:
+    description: An offer can be accepted only until the date on which it expires.
+    parameters: { offer: object-ref<Offer> }
+    condition: days_since(offer.validUntil) <= 0
+    message: The offer has expired.
+actionTypes:
+  ApproveLoanApplication:
+    description: A credit officer approves an application.
+    parameters: { application: { type: object-ref<LoanApplication> } }
+    effects: [{ updates: LoanApplication }]
+  DeclineLoanApplication:
+    description: A credit officer declines an application.
+    parameters: { application: { type: object-ref<LoanApplication> } }
+    effects: [{ updates: LoanApplication }]
+  MakeOffer:
+    description: The bank makes an offer for an approved application.
+    parameters:
+      application: { type: object-ref<LoanApplication> }
+      interestRate: { type: decimal }
+      validUntil: { type: date }
+    effects: [{ creates: Offer }]
+  AcceptOffer:
+    description: An applicant accepts an offer.
+    parameters: { offer: { type: object-ref<Offer> } }
+    preconditions: [{ rule: OfferIsValid }]

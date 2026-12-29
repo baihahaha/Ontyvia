@@ -1,0 +1,46 @@
+# Nothing explains the abbreviations here, so a technical name counts as found. Meaning is for people to add.
+aliases:
+  Card: [Crd]
+  CardProduct: [Prd, Product]
+  Branch: [Brnch]
+  LimitChange: [LmtChg, CardLimitChange]
+  AuthorizationRequest: [AuthReq, Authorization, AuthRequest]
+  Card.cardNumber: [crdNumber]
+  Card.status: [crdStatus, cardStatus]
+  Card.expiryDate: [expDate, expirationDate, expiresOn]
+  Card.limitAmount: [lmtAmount, limit, creditLimit]
+  CardProduct.productCode: [prdCd, code]
+  CardProduct.productName: [prdNm, name]
+  CardProduct.annualFeeAmount: [annFeeAmount, annualFee]
+  Branch.branchNumber: [brnchNumber]
+  LimitChange.changeNumber: [chgNumber]
+  LimitChange.changedAt: [chgAt]
+  AuthorizationRequest.authorizationNumber: [authNumber]
+  AuthorizationRequest.requestedAmount: [reqAmount]
+  AuthorizationRequest.currency: [ccy]
+  AuthorizationRequest.requestedAt: [reqAt]
+  AuthorizationRequest.responseType: [respType]
+either:
+  AuthorizationRequest.kind: [event]
+  LimitChange.kind: [event]
+# The history table can be modeled as an object of its own or left as an open question.
+optional: [CrdPrdHist, CardProductHistory, ProductHistory, "CrdPrdHist>Card", "CrdPrdHist>CardProduct", "CardProductHistory>Card",
+  "CardProductHistory>CardProduct", "ProductHistory>Card", "ProductHistory>CardProduct"]
+conflicts: []
+questions:
+  - about: What the card status codes A and B mean, and whether there are others.
+    mentions: [[status, code], [status, enumeration]]
+  - about: The product history has no single key.
+    mentions: [[crd_prd_hist, key], [composite]]
+evidence:
+  Card: ["data:crd"]
+  CardProduct: ["data:prd"]
+  Branch: ["data:brnch"]
+  LimitChange: ["data:lmt_chg"]
+  AuthorizationRequest: ["data:auth_req"]
+  issuedTo: ["data:crd"]
+  isOf: ["data:crd"]
+  issuedAt: ["data:crd"]
+  changes: ["data:lmt_chg"]
+  requestedWith: ["data:auth_req"]
+scenarios: {}

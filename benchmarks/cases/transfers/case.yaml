@@ -1,0 +1,7 @@
+title: Outgoing transfers, with exceptions and a circular that changes the policy
+split: held-out
+industry: banking
+base: examples/banking
+namespace: banking.transfers
+description: Outgoing transfers and their limits
+assets: [transfer_orders, beneficiaries, limit_exemptions]

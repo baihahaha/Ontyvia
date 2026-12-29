@@ -1,0 +1,27 @@
+aliases:
+  Member.pausedOn: [pauseDate, pauseStartedOn, pauseStart, pausedSince]
+  Plan.maxScreens: [maximumScreens, screens, simultaneousScreens, numberOfScreens, maxSimultaneousScreens]
+  PauseMembership: [PauseMember, Pause]
+either:
+  Member.pausedOn.type: [timestamp]
+optional: [Household>Plan, CreateHousehold, AddMemberToHousehold, JoinHousehold]
+conflicts: []
+questions:
+  - about: Whether all members of a household must have the same plan.
+    mentions: [[household, same plan], [household, pilot]]
+evidence:
+  Household: [group of members who live at the same address, "data:households"]
+  belongsTo: [belongs to at most one household, one or more members, "data:members"]
+  PauseMembership: [A member can pause a membership]
+optionalScenarios:
+  HouseholdHasMembers:
+    - { given: { household: { type: Household, members: [{ type: Member }] } }, expect: satisfied }
+    - { given: { household: { type: Household, members: [] } }, expect: violated }
+  MemberHasNoHousehold:
+    - { given: { member: { type: Member, belongsTo: [] } }, expect: satisfied }
+    - { given: { member: { type: Member, belongsTo: [{ type: Household }] } }, expect: violated }
+scenarios:
+  MemberIsActive:
+    - { given: { member: { type: Member, status: active } }, expect: satisfied }
+    - { given: { member: { type: Member, status: paused } }, expect: violated }
+    - { given: { member: { type: Member, status: unknown } }, expect: indeterminate }

@@ -1,0 +1,4 @@
+# Answer keys that a person has reviewed: does the expected answer follow from the documents and tables of the case?
+# The fingerprint comes from `python -m benchmarks list` and covers every file of the case, so any later change ends
+# the review. Example:
+# disputes: { by: a name, on: 2026-12-31, fingerprint: <64 characters> }

@@ -17,6 +17,24 @@ What has been built, how it was tested, and what remains untested. The reasons b
 
 ## 2. What was done
 
+### 2026-12-29: extraction benchmark and automatic tests
+
+- [Benchmark](../benchmarks/README.md) with six cases (nine documents, 19 tables), two of them held out. Scoring is automatic and costs nothing without a real model. Every run also produces a page that traces each result from the input to the score, for review by a person. The answer keys have not been reviewed yet.
+- GitHub runs all tests and the style check on every push to `main` and on pull requests. No key or real model is needed.
+
+Weaknesses it has shown so far. They are not fixed yet:
+
+| Finding | Seen in |
+|---|---|
+| Relationships that get the same name overwrite each other without a word. This happens when several tables refer to the same object. | `cards` |
+| New properties and allowed values of a concept that already exists are dropped, and an existing relationship is proposed again under a new name | `membership` |
+| A link between tables is found only if it is a declared foreign key or refers to an object that already has data | `cards` |
+| Dates stored as text are recognized only under some column names | `cards` |
+| A rule that writes text in double quotes, such as `status == "approved"`, is rejected, and so is every action that depends on it. Only single quotes are understood. | `loans`, `membership` |
+| A rule that counts a link with at most one target is rejected | `disputes`, `membership` |
+| When two words or names mean the same thing, both can be defined as separate concepts: `Chargeback` and `Dispute`, `DisputeEvidence` and `EvidenceFile` | `disputes` |
+| Two documents that contradict each other are not compared, because each is read on its own. Both rules are proposed without a question. | `loans` |
+
 ### 2026-12-29: fixes after the second architecture review
 
 The second review showed that C1, C4, C6 and C7 had been fixed only in part. Its findings were reproduced first and are now covered by tests in `tests/test_safety.py`.
@@ -81,7 +99,7 @@ An external review listed 16 findings. The ones below were reproduced first and 
 
 ## 3. Automated tests
 
-**Last run 2026-12-29: 208 passed, 0 failed.** The code style check (Ruff) also passes. These tests use no real model and need no key.
+**Last run 2026-12-29: 253 passed, 0 failed.** The code style check (Ruff) also passes. These tests use no real model and need no key.
 
 | Suite | Passed | Covers |
 |---|---|---|
@@ -89,10 +107,26 @@ An external review listed 16 findings. The ones below were reproduced first and 
 | `tests/test_runtime.py` | 49 | Objects across sources, filters, unknown values when a source is down, permissions, Actions, approval, duplicate and concurrent requests, recovery, the consumer example |
 | `tests/test_ai.py` | 22 | Discovery, evidence checks, blocking and masking of content, model adapters against simulated responses, vector search, HTTP API |
 | `tests/test_safety.py` | 75 | Approval after changes, unknown outcomes, answers of executing systems, outdated and contradicting evidence, invented value lists, contradicting or incomplete links, hidden values, filters, duplicate keys, what a model may see, invalid agent requests |
+| `tests/test_benchmark.py` | 45 | Every answer key is valid and earns full marks, wrong answers lose points in the right area, the budget is never exceeded even by parallel calls, saved answers get the same score again, the review page shows every expected element, held-out mistakes stay out of reports |
 
 Run them with `uv run --all-extras pytest`.
 
 ## 4. Manual tests
+
+### Benchmark with Claude Haiku 5.5, 2026-12-29
+
+Six cases, three rounds, 109 calls. Cost: 0.12 USD, of a limit of 0.25. **Provisional: the answer keys have not been reviewed.**
+
+| Area | F1 | Right | Missed | Invented |
+|---|---|---|---|---|
+| Concepts | 93% | 519 | 39 | 41 |
+| Relationships | 88% | 162 | 27 | 19 |
+| Rules and actions | 68% | 89 | 67 | 17 |
+| Conflicts and questions | 95% | 30 | 3 | 0 |
+| Evidence | 91% | 159 | 33 | 0 |
+
+- Rules and actions were first scored at 61%. The verdicts of the development cases were then checked against the documents, and several blamed the model for things the text does say, such as "one or two people". The keys were corrected and the same answers scored again. The held-out keys were corrected in the same way without looking at the answers, and their scores did not change.
+- The review page was opened in Chrome: choosing a case, judging a row and copying the review work.
 
 ### Real model: Claude Haiku 5.5, 2026-12-28
 
@@ -121,7 +155,8 @@ Input: one short document and two small tables about card disputes. The document
 
 ## 5. Not tested yet
 
-- Longer or messier documents, and databases with many tables.
+- Long or messy real documents, and databases with many tables.
+- The GitHub workflow itself, which runs for the first time after the next push.
 - OpenAI, a local model, or any Claude model other than Haiku 5.5.
 - Performance and large data volumes.
 - Real company data, which should wait for login and permissions.

@@ -1,0 +1,6 @@
+title: A revised policy changes an ontology that already exists
+split: development
+industry: consumer services
+namespace: streaming.membership
+description: Memberships of the streaming service
+assets: [households, members, plans]

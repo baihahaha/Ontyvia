@@ -1,0 +1,7 @@
+title: Card disputes, with documents and data that disagree
+split: development
+industry: banking
+base: examples/banking
+namespace: banking.disputes
+description: Card disputes
+assets: [disputes, merchants, dispute_evidence, card_schemes]

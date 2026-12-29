@@ -45,7 +45,7 @@ Each has a working answer, so nothing is blocked. The ones worth settling first 
 |---|---|---|
 | **Q17** | Which content may be sent to an external model? | Up to `internal`, with emails, phone and account numbers masked. A local model may see everything. Masking is pattern-based and will miss some personal data, names in particular. |
 | **Q18** | Which model should be the default? | None; the offline pattern matcher runs without a key. Claude Haiku 5.5 handled the small card-disputes example well (2026-12-28, see Q19). Larger material and other models are untested. |
-| **Q19** | How is extraction quality measured? | By hand so far, on one short document and two tables. With Claude Haiku 5.5, six of six runs got cardinalities right and flagged the planted conflict, and five of six kept every rule and action. A larger set with an agreed correct ontology is still needed. |
+| **Q19** | How is extraction quality measured? | By hand so far, on one short document and two tables. With Claude Haiku 5.5, six of six runs got cardinalities right and flagged the planted conflict, and five of six kept every rule and action. Since 2026-12-29 there is a [benchmark](../benchmarks/README.md) of six cases with automatic scoring. The first run with Haiku 5.5 found concepts, relationships and evidence well (F1 of 88% to 93%) and rules and actions less well (68%). The answer keys have not been reviewed yet, so these numbers are provisional. |
 | **Q20** | Can people pause and correct a running agent? | No. A run finishes, and people correct its proposal. |
 
 ## 2. Decisions

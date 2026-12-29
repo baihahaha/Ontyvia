@@ -69,6 +69,7 @@ flowchart LR
 | `src/ontyvia/ai` | LLM interface, vector index, discovery, engineering agent |
 | `src/ontyvia/api` | HTTP API (documentation at `/docs`) and web UI |
 | `examples` | Banking and consumer services: ontology, mappings, simulated systems |
+| `benchmarks` | Measures the quality of extraction ([how it works](benchmarks/README.md)) |
 
 An example folder is a complete project: `ontology/`, `deployment.yaml` (mappings), `sources.yaml` (connections), `actors.yaml` and `documents/`. Use `--project` to run your own.
 
@@ -85,4 +86,5 @@ An example folder is a complete project: `ontology/`, `deployment.yaml` (mapping
 uv sync --all-extras
 uv run pytest
 uv run ruff check
+uv run python -m benchmarks run   # extraction quality, offline and free
 ```

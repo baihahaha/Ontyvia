@@ -1,0 +1,75 @@
+namespace: banking.transfers
+description: Outgoing transfers and their limits
+dependsOn: [banking.shared]
+objectTypes:
+  TransferOrder:
+    description: An instruction by a customer to pay a beneficiary.
+    identity: [orderNumber]
+    properties:
+      orderNumber: { type: string, required: true }
+      amount: { type: decimal, required: true }
+      currency: { type: string, required: true }
+      receivedAt: { type: timestamp, required: true }
+      status: { type: enum, values: [received, held, released, executed, rejected], required: true }
+  Beneficiary:
+    description: A person or company to whom a customer sends money.
+    identity: [beneficiaryNumber]
+    properties:
+      beneficiaryNumber: { type: string, required: true }
+      name: { type: string, required: true }
+      addedOn: { type: date, required: true }
+  LimitExemption:
+    description: A written permission for one customer to exceed the limit.
+    identity: [exemptionNumber]
+    properties:
+      exemptionNumber: { type: string, required: true }
+      validUntil: { type: date, required: true }
+relationshipTypes:
+  givenBy:
+    description: The customer who gives the order.
+    source: TransferOrder
+    target: banking.shared.Customer
+    inverseName: gives
+    sourceCardinality: 0..n
+    targetCardinality: 1..1
+  pays:
+    description: The beneficiary who receives the money.
+    source: TransferOrder
+    target: Beneficiary
+    inverseName: paidBy
+    sourceCardinality: 0..n
+    targetCardinality: 1..1
+  registeredBy:
+    description: The customer who added the beneficiary.
+    source: Beneficiary
+    target: banking.shared.Customer
+    inverseName: registers
+    sourceCardinality: 0..n
+    targetCardinality: 1..1
+  grantedTo:
+    description: The customer who may exceed the limit.
+    source: LimitExemption
+    target: banking.shared.Customer
+    inverseName: hasExemption
+    sourceCardinality: 0..n
+    targetCardinality: 1..1
+rules:
+  WithinLimit:
+    description: An order may not be higher than 10,000 euros, unless the customer has a valid exemption.
+    parameters: { transferOrder: object-ref<TransferOrder> }
+    condition: transferOrder.amount <= 10000 || any(transferOrder.givenBy.hasExemption, e => days_since(e.validUntil) <= 0)
+    message: The amount is above the limit and there is no valid exemption.
+  WaitingPeriodOver:
+    description: A beneficiary must have been added at least 4 days before the first order.
+    parameters: { beneficiary: object-ref<Beneficiary> }
+    condition: days_since(beneficiary.addedOn) >= 4
+    message: The beneficiary was added too recently.
+actionTypes:
+  ReleaseTransferOrder:
+    description: A payments officer releases an order that was held.
+    parameters: { transferOrder: { type: object-ref<TransferOrder> } }
+    effects: [{ updates: TransferOrder }]
+  RejectTransferOrder:
+    description: A payments officer rejects an order.
+    parameters: { transferOrder: { type: object-ref<TransferOrder> } }
+    effects: [{ updates: TransferOrder }]

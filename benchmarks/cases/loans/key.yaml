@@ -1,0 +1,92 @@
+aliases:
+  LoanApplication: [Application, PersonalLoanApplication]
+  Offer: [LoanOffer]
+  LoanApplication.termMonths: [term, loanTerm, loanTermMonths, termInMonths, months]
+  LoanApplication.submittedOn: [submissionDate, submittedAt, submittedDate, daySubmitted]
+  LoanApplication.requestedAmount: [amount]
+  Applicant.nationalIdNumber: [nationalId, idNumber]
+  Applicant.monthlyDebtPayments: [monthlyDebtPayment, monthlyDebt, existingDebtPayments, monthlyPayments, monthlyPaymentsOnExistingDebts, monthlyExistingDebtPayments]
+  CreditReport.obtainedAt: [obtainedOn, timeObtained, obtained]
+  Offer.validUntil: [validUntilDate, expiryDate, expiresOn, expirationDate, validTo]
+  Offer.interestRate: [rate]
+  ApproveLoanApplication: [ApproveApplication]
+  DeclineLoanApplication: [DeclineApplication, RejectLoanApplication]
+  MakeOffer: [CreateOffer, MakeLoanOffer]
+  acceptedOn: [acceptanceDate, acceptedAt, acceptDate, currentDate, today, asOf]
+either:
+  LoanApplication.termMonths.type: [decimal]
+  LoanApplication.submittedOn.type: [timestamp]
+  CreditReport.kind: [entity]
+  CreditReport.score.type: [decimal]
+  CreditReport.obtainedAt.type: [date]
+optional:
+  - Applicant.incomeVerified
+  - LoanApplication>CreditReport
+  # "If the income has not been verified, no decision can be taken." How that is recorded is left open.
+  - IncomeVerified
+  - IncomeIsVerified
+  # "Without it we cannot take the request any further."
+  - ProofOfIncomeRequired
+  - RequireProofOfIncome
+  # An application can be submitted and withdrawn according to its status.
+  - SubmitLoanApplication
+  - WithdrawLoanApplication
+  # The policy states the limits, but not at which step they are checked.
+  - "ApproveLoanApplication: AmountWithinLimits"
+  - "ApproveLoanApplication: AffordableDebt"
+  # Accepting may be recorded on the offer or as a link.
+  - "AcceptOffer: updates Offer"
+conflicts: []
+questions:
+  - about: The policy allows 84 months, the branch guide says 72.
+    mentions: [["72", "84"]]
+  - about: The validity of offers for self-employed applicants is undecided.
+    mentions: [[self-employed], [credit committee]]
+# Rules the text also supports. Proposing them is neither rewarded nor punished.
+optionalScenarios:
+  LongestTermInPolicy:
+    - { given: { application: { type: LoanApplication, termMonths: 84 } }, expect: satisfied }
+    - { given: { application: { type: LoanApplication, termMonths: 85 } }, expect: violated }
+  LongestTermInBranchGuide:
+    - { given: { application: { type: LoanApplication, termMonths: 72 } }, expect: satisfied }
+    - { given: { application: { type: LoanApplication, termMonths: 73 } }, expect: violated }
+  OneOrTwoApplicants:
+    - { given: { application: { type: LoanApplication, madeBy: [{ type: Applicant }] } }, expect: satisfied }
+    - { given: { application: { type: LoanApplication, madeBy: [{ type: Applicant }, { type: Applicant }] } }, expect: satisfied }
+    - { given: { application: { type: LoanApplication, madeBy: [{ type: Applicant }, { type: Applicant }, { type: Applicant }] } }, expect: violated }
+  OnlyForApprovedApplications:
+    - { given: { application: { type: LoanApplication, status: approved } }, expect: satisfied }
+    - { given: { application: { type: LoanApplication, status: submitted } }, expect: violated }
+evidence:
+  LoanApplication: [request by one or two people to borrow money, identified by its application number]
+  Applicant: [person who asks for a loan, identify applicants by their national ID]
+  CreditReport: [statement from the credit bureau, Each credit report has a report number]
+  Offer: [An offer has an offer number, the bank makes an offer]
+  madeBy: [made by one or more applicants]
+  isAbout: [about exactly one applicant, about one applicant at a given moment]
+  answers: [Every offer answers exactly one loan application]
+  AmountWithinLimits: ["at least 1,000 and at most 50,000"]
+  AffordableDebt: [more than 40%]
+  OfferIsValid: [only until the date on which it expires]
+  ApproveLoanApplication: [approves or declines a loan application]
+  DeclineLoanApplication: [approves or declines a loan application]
+  MakeOffer: [The bank makes an offer]
+  AcceptOffer: [An applicant can accept an offer]
+scenarios:
+  AmountWithinLimits:
+    - { given: { application: { type: LoanApplication, requestedAmount: 1000 } }, expect: satisfied }
+    - { given: { application: { type: LoanApplication, requestedAmount: 50000 } }, expect: satisfied }
+    - { given: { application: { type: LoanApplication, requestedAmount: 999 } }, expect: violated }
+    - { given: { application: { type: LoanApplication, requestedAmount: 50001 } }, expect: violated }
+    - { given: { application: { type: LoanApplication, requestedAmount: unknown } }, expect: indeterminate }
+  AffordableDebt:
+    - given: { application: { type: LoanApplication, madeBy: [{ type: Applicant, monthlyIncome: 3000, monthlyDebtPayments: 1200 }] } }
+      expect: satisfied
+    - given: { application: { type: LoanApplication, madeBy: [{ type: Applicant, monthlyIncome: 3000, monthlyDebtPayments: 1201 }] } }
+      expect: violated
+    - given: { application: { type: LoanApplication, madeBy: [{ type: Applicant, monthlyIncome: unknown, monthlyDebtPayments: 100 }] } }
+      expect: indeterminate
+  OfferIsValid:
+    - { given: { offer: { type: Offer, validUntil: 1d }, acceptedOn: 0d }, expect: satisfied }
+    - { given: { offer: { type: Offer, validUntil: -1d }, acceptedOn: 0d }, expect: violated }
+    - { given: { offer: { type: Offer, validUntil: unknown }, acceptedOn: 0d }, expect: indeterminate }

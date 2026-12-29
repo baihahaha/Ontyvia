@@ -1,0 +1,73 @@
+namespace: banking.cards
+description: Payment cards and their use
+dependsOn: [banking.shared]
+objectTypes:
+  Card:
+    description: A payment card issued to a customer.
+    identity: [cardNumber]
+    properties:
+      cardNumber: { type: string, required: true }
+      status: { type: string, required: true, description: The meaning of the codes A and B must be confirmed. }
+      expiryDate: { type: date, required: true }
+      limitAmount: { type: decimal, required: true }
+  CardProduct:
+    description: The kind of card, with its name and fee.
+    identity: [productCode]
+    properties:
+      productCode: { type: string, required: true }
+      productName: { type: string, required: true }
+      annualFeeAmount: { type: decimal, required: true }
+  Branch:
+    description: A branch of the bank.
+    identity: [branchNumber]
+    properties:
+      branchNumber: { type: string, required: true }
+      city: { type: string, required: true }
+  LimitChange:
+    description: A change of a card's limit.
+    identity: [changeNumber]
+    properties:
+      changeNumber: { type: string, required: true }
+      oldAmount: { type: decimal, required: true }
+      newAmount: { type: decimal, required: true }
+      changedAt: { type: timestamp, required: true }
+  AuthorizationRequest:
+    description: A request to approve a payment by card.
+    identity: [authorizationNumber]
+    properties:
+      authorizationNumber: { type: string, required: true }
+      requestedAmount: { type: decimal, required: true }
+      currency: { type: string, required: true }
+      requestedAt: { type: timestamp, required: true }
+      responseType: { type: string, required: true }
+relationshipTypes:
+  issuedTo:
+    description: The customer who holds the card.
+    source: Card
+    target: banking.shared.Customer
+    inverseName: holds
+    targetCardinality: 1..1
+  isOf:
+    description: The product of a card.
+    source: Card
+    target: CardProduct
+    inverseName: usedFor
+    targetCardinality: 1..1
+  issuedAt:
+    description: The branch that issued the card, if any.
+    source: Card
+    target: Branch
+    inverseName: issues
+    targetCardinality: 0..1
+  changes:
+    description: The card whose limit changed.
+    source: LimitChange
+    target: Card
+    inverseName: changedBy
+    targetCardinality: 1..1
+  requestedWith:
+    description: The card used for the payment.
+    source: AuthorizationRequest
+    target: Card
+    inverseName: usedIn
+    targetCardinality: 1..1

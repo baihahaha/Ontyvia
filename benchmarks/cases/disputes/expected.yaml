@@ -1,0 +1,92 @@
+namespace: banking.disputes
+description: Card disputes
+dependsOn: [banking.shared]
+objectTypes:
+  Dispute:
+    description: A formal objection by a customer to a card transaction.
+    synonyms: [chargeback]
+    identity: [disputeNumber]
+    properties:
+      disputeNumber: { type: string, required: true }
+      disputedAmount: { type: decimal, required: true }
+      openedOn: { type: date, required: true }
+      reason: { type: string }
+      status: { type: string, required: true, description: Not an enumeration until the withdrawn status is explained. }
+  Merchant:
+    description: A business that accepts card payments.
+    identity: [merchantNumber]
+    properties:
+      merchantNumber: { type: string, required: true }
+      tradingName: { type: string, required: true }
+  CardScheme:
+    description: The organization whose rules govern a dispute.
+    identity: [schemeCode]
+    properties:
+      schemeCode: { type: string, required: true }
+      name: { type: string, required: true }
+  EvidenceFile:
+    description: A document that supports a dispute.
+    identity: [fileNumber]
+    properties:
+      fileNumber: { type: string, required: true }
+      documentType: { type: string }
+      receivedAt: { type: timestamp, required: true }
+relationshipTypes:
+  concerns:
+    description: The transaction the customer objects to.
+    source: Dispute
+    target: banking.shared.Transaction
+    inverseName: disputedBy
+    sourceCardinality: 0..1
+    targetCardinality: 1..1
+  involves:
+    description: The merchant that was paid.
+    source: Dispute
+    target: Merchant
+    inverseName: involvedIn
+    targetCardinality: 1..1
+  fallsUnder:
+    description: The card scheme whose rules apply.
+    source: Dispute
+    target: CardScheme
+    inverseName: governs
+    targetCardinality: 1..1
+  supports:
+    description: The dispute an evidence file belongs to.
+    source: EvidenceFile
+    target: Dispute
+    inverseName: supportedBy
+    targetCardinality: 1..1
+rules:
+  OpenedInTime:
+    description: A dispute must be opened no more than 120 days after the transaction was booked.
+    parameters: { transaction: object-ref<banking.shared.Transaction> }
+    condition: days_since(transaction.bookedAt) <= 120
+    message: The transaction is too old to be disputed.
+  AmountWithinTransaction:
+    description: The disputed amount may not exceed the amount of the transaction.
+    parameters: { transaction: object-ref<banking.shared.Transaction>, disputedAmount: decimal }
+    condition: disputedAmount <= transaction.amount
+    message: The disputed amount is higher than the transaction.
+  HasEvidence:
+    description: A dispute can be submitted only if it has at least one evidence file.
+    parameters: { dispute: object-ref<Dispute> }
+    condition: count(dispute.supportedBy) >= 1
+    message: Attach at least one evidence file first.
+actionTypes:
+  OpenDispute:
+    description: Opens a dispute for a transaction.
+    parameters:
+      transaction: { type: object-ref<banking.shared.Transaction> }
+      disputedAmount: { type: decimal }
+      reason: { type: string }
+    preconditions: [{ rule: OpenedInTime }, { rule: AmountWithinTransaction }]
+    effects: [{ creates: Dispute }]
+  SubmitDispute:
+    description: Submits a dispute to the card scheme.
+    parameters: { dispute: { type: object-ref<Dispute> } }
+    preconditions: [{ rule: HasEvidence }]
+  CloseDispute:
+    description: Closes a dispute and records the outcome.
+    parameters: { dispute: { type: object-ref<Dispute> } }
+    effects: [{ updates: Dispute }]

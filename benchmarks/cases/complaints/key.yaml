@@ -1,0 +1,61 @@
+aliases:
+  Message: [ComplaintMessage, SupportMessage]
+  Message.messageNumber: [msgNumber, messageId]
+  Message.sentAt: [saidAt, sentOn]
+  Message.body: [text, content]
+  Complaint.reportedAt: [reportedOn]
+  Voucher.value: [amount]
+  Voucher.expiresOn: [expiryDate, expirationDate, expiresAt]
+either:
+  Message.kind: [entity]
+  Voucher.expiresOn.type: [timestamp]
+  Voucher.value.type: [integer]
+  # The handbook says exactly one, the data has a complaint without an order.
+  isAbout.targetCardinality: ["0..1"]
+  belongsTo.sourceCardinality: ["1..n"]
+optional: [Voucher>consumer.shared.User, Voucher>consumer.shared.Order, SubmitComplaint, RaiseComplaint, ReportComplaint, Complaint.status, AddMessage, RecordMessage]
+conflicts: [isAbout.targetCardinality]
+questions:
+  - about: Whether drivers can complain too.
+    mentions: [[driver]]
+optionalScenarios:
+  NoVoucherYet:
+    - { given: { complaint: { type: Complaint, compensatedBy: [] } }, expect: satisfied }
+    - { given: { complaint: { type: Complaint, compensatedBy: [{ type: Voucher }] } }, expect: violated }
+  SeverityInRange:
+    - { given: { complaint: { type: Complaint, severity: 1 } }, expect: satisfied }
+    - { given: { complaint: { type: Complaint, severity: 5 } }, expect: satisfied }
+    - { given: { complaint: { type: Complaint, severity: 0 } }, expect: violated }
+    - { given: { complaint: { type: Complaint, severity: 6 } }, expect: violated }
+evidence:
+  Complaint: [report by a rider or an eater, Each complaint gets a ticket number, "data:complaints"]
+  Message: [A message is something that was said, All messages between the customer, "data:complaint_messages"]
+  Voucher: [A voucher is a credit, Each voucher has a voucher code, "data:vouchers"]
+  isAbout: [Every complaint is about exactly one order, "data:complaints"]
+  raisedBy: [Every complaint is raised by exactly one customer, "data:complaints"]
+  belongsTo: [Each message belongs to exactly one complaint, "data:complaint_messages"]
+  issuedFor: [Each voucher is issued for exactly one complaint, "data:vouchers"]
+  ComplainedInTime: [14 days after placing the order]
+  VoucherValueAllowed: [at most 25 euros]
+  NoVoucherForSafety: ["For safety complaints, there is no voucher"]
+  IssueVoucher: [Support can issue a voucher]
+  CloseComplaint: [Support closes a complaint]
+scenarios:
+  ComplainedInTime:
+    - given: { complaint: { type: Complaint, reportedAt: 0d, isAbout: { type: Order, placedAt: -14d } } }
+      expect: satisfied
+    - given: { complaint: { type: Complaint, reportedAt: 0d, isAbout: { type: Order, placedAt: -15d } } }
+      expect: violated
+    - given: { complaint: { type: Complaint, reportedAt: 0d, isAbout: { type: Order, placedAt: unknown } } }
+      expect: indeterminate
+  VoucherValueAllowed:
+    - { given: { voucher: { type: Voucher, value: 25 } }, expect: satisfied }
+    - { given: { voucher: { type: Voucher, value: 25.01 } }, expect: violated }
+    - { given: { voucher: { type: Voucher, value: unknown } }, expect: indeterminate }
+  NoVoucherForSafety:
+    - given: { voucher: { type: Voucher, issuedFor: { type: Complaint, category: late } } }
+      expect: satisfied
+    - given: { voucher: { type: Voucher, issuedFor: { type: Complaint, category: safety } } }
+      expect: violated
+    - given: { voucher: { type: Voucher, issuedFor: { type: Complaint, category: unknown } } }
+      expect: indeterminate

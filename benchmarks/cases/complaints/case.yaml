@@ -1,0 +1,7 @@
+title: Complaints about rides and meals, reusing shared concepts
+split: held-out
+industry: consumer services
+base: examples/consumer
+namespace: consumer.complaints
+description: Complaints and vouchers
+assets: [complaints, vouchers, complaint_messages]

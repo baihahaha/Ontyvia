@@ -1,0 +1,87 @@
+namespace: consumer.complaints
+description: Complaints and vouchers
+dependsOn: [consumer.shared]
+objectTypes:
+  Complaint:
+    description: A report by a user that something went wrong with an order.
+    synonyms: [ticket]
+    identity: [ticketNumber]
+    properties:
+      ticketNumber: { type: string, required: true }
+      category: { type: enum, values: [late, damaged, wrong item, safety, other], required: true }
+      severity: { type: integer, required: true }
+      reportedAt: { type: timestamp, required: true }
+  Message:
+    kind: event
+    description: Something said between the customer and the support team.
+    identity: [messageNumber]
+    occurredAt: sentAt
+    properties:
+      messageNumber: { type: string, required: true }
+      body: { type: string, required: true }
+      sentAt: { type: timestamp, required: true }
+  Voucher:
+    description: A credit for a future order.
+    identity: [voucherCode]
+    properties:
+      voucherCode: { type: string, required: true }
+      value: { type: decimal, required: true }
+      expiresOn: { type: date, required: true }
+relationshipTypes:
+  isAbout:
+    description: The order the complaint is about.
+    source: Complaint
+    target: consumer.shared.Order
+    inverseName: complainedAboutIn
+    sourceCardinality: 0..n
+    targetCardinality: 1..1
+  raisedBy:
+    description: The user who complains.
+    source: Complaint
+    target: consumer.shared.User
+    inverseName: raises
+    sourceCardinality: 0..n
+    targetCardinality: 1..1
+  belongsTo:
+    description: The complaint a message is part of.
+    source: Message
+    target: Complaint
+    inverseName: messages
+    sourceCardinality: 0..n
+    targetCardinality: 1..1
+  issuedFor:
+    description: The complaint a voucher makes up for.
+    source: Voucher
+    target: Complaint
+    inverseName: compensatedBy
+    sourceCardinality: 0..1
+    targetCardinality: 1..1
+rules:
+  ComplainedInTime:
+    description: Customers have 14 days after placing the order to complain.
+    parameters: { order: object-ref<consumer.shared.Order> }
+    condition: days_since(order.placedAt) <= 14
+    message: The order is too old for a complaint.
+  VoucherValueAllowed:
+    description: A voucher may be worth at most 25 euros.
+    parameters: { value: decimal }
+    condition: value <= 25
+    message: The voucher is worth too much.
+  NoVoucherForSafety:
+    description: There is no voucher for safety complaints.
+    parameters: { complaint: object-ref<Complaint> }
+    condition: complaint.category != 'safety'
+    message: Safety complaints go to the safety team.
+actionTypes:
+  IssueVoucher:
+    description: Support issues a voucher for a complaint.
+    parameters:
+      complaint: { type: object-ref<Complaint> }
+      value: { type: decimal }
+      expiresOn: { type: date }
+    preconditions: [{ rule: VoucherValueAllowed }, { rule: NoVoucherForSafety }]
+    effects: [{ creates: Voucher }]
+  CloseComplaint:
+    description: Support closes a complaint after the customer has had an answer.
+    parameters: { complaint: { type: object-ref<Complaint> } }
+    effects: [{ updates: Complaint }]

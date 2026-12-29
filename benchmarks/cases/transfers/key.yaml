@@ -1,0 +1,54 @@
+aliases:
+  TransferOrder: [OutgoingTransfer]
+  LimitExemption: [Exemption]
+  TransferOrder.receivedAt: [receivedOn]
+  Beneficiary.addedOn: [addedAt, dateAdded, dayAdded, addedDate]
+  LimitExemption.validUntil: [validUntilDate, expiryDate, expiresOn]
+  ReleaseTransferOrder: [ReleaseOrder, ReleaseTransfer]
+  RejectTransferOrder: [RejectOrder, RejectTransfer]
+either:
+  Beneficiary.addedOn.type: [timestamp]
+  LimitExemption.validUntil.type: [timestamp]
+optional: [TransferOrder>banking.shared.Transaction, SubmitTransferOrder, GiveTransferOrder, AddBeneficiary, RegisterBeneficiary, HoldTransferOrder]
+conflicts: []
+questions:
+  - about: Whether the waiting period applies to transfers between accounts of the same customer.
+    mentions: [[same customer], [between accounts]]
+optionalScenarios:
+  ExemptionStillCounts:
+    - { given: { exemption: { type: LimitExemption, validUntil: 1d } }, expect: satisfied }
+    - { given: { exemption: { type: LimitExemption, validUntil: -1d } }, expect: violated }
+  OrderIsHeld:
+    - { given: { transferOrder: { type: TransferOrder, status: held } }, expect: satisfied }
+    - { given: { transferOrder: { type: TransferOrder, status: executed } }, expect: violated }
+evidence:
+  TransferOrder: [instruction by a customer to pay a beneficiary, A transfer order has an order number, "data:transfer_orders"]
+  Beneficiary: [to whom a customer sends money, Beneficiaries have a beneficiary number, "data:beneficiaries"]
+  LimitExemption: [written permission for one customer, It has an exemption number, "data:limit_exemptions"]
+  givenBy: [given by exactly one customer, "data:transfer_orders"]
+  pays: [pays exactly one beneficiary, "data:transfer_orders"]
+  registeredBy: [registered by exactly one customer, "data:beneficiaries"]
+  grantedTo: [permission for one customer, "data:limit_exemptions"]
+  WithinLimit: ["may not be higher than 10,000 euros"]
+  WaitingPeriodOver: [at least 4 days before the first transfer order]
+  ReleaseTransferOrder: [can release a transfer order]
+  RejectTransferOrder: [can also reject a transfer order]
+scenarios:
+  WithinLimit:
+    - given: { transferOrder: { type: TransferOrder, amount: 10000, givenBy: { type: Customer, hasExemption: [] } } }
+      expect: satisfied
+    - given: { transferOrder: { type: TransferOrder, amount: 10001, givenBy: { type: Customer, hasExemption: [] } } }
+      expect: violated
+    - given: { transferOrder: { type: TransferOrder, amount: 10001, givenBy: { type: Customer, hasExemption: [{ type: LimitExemption, validUntil: 5d }] } } }
+      expect: satisfied
+    - given: { transferOrder: { type: TransferOrder, amount: 10001, givenBy: { type: Customer, hasExemption: [{ type: LimitExemption, validUntil: -5d }] } } }
+      expect: violated
+    - given: { transferOrder: { type: TransferOrder, amount: 10001, givenBy: { type: Customer, hasExemption: unknown } } }
+      expect: indeterminate
+  WaitingPeriodOver:
+    - given: { transferOrder: { type: TransferOrder, receivedAt: 0d, pays: { type: Beneficiary, addedOn: -4d } } }
+      expect: satisfied
+    - given: { transferOrder: { type: TransferOrder, receivedAt: 0d, pays: { type: Beneficiary, addedOn: -3d } } }
+      expect: violated
+    - given: { transferOrder: { type: TransferOrder, receivedAt: 0d, pays: { type: Beneficiary, addedOn: unknown } } }
+      expect: indeterminate

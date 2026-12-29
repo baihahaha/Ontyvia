@@ -1,0 +1,7 @@
+title: Card management system, from tables only
+split: development
+industry: banking
+base: examples/banking
+namespace: banking.cards
+description: Payment cards and their use
+assets: [crd, prd, lmt_chg, auth_req, brnch, crd_prd_hist]

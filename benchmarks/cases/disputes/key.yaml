@@ -1,0 +1,81 @@
+aliases:
+  EvidenceFile: [DisputeEvidence, Evidence, SupportingDocument]
+  Dispute.disputedAmount: [amount]
+  Dispute.openedOn: [openedAt, openingDate, openDate, dateOpened, dayOpened]
+  Dispute.reason: [customerReason, disputeReason]
+  EvidenceFile.fileNumber: [evidenceFileNumber, evidenceNumber]
+  EvidenceFile.documentType: [docType, type]
+  EvidenceFile.receivedAt: [receivedOn, receivedDate]
+  CardScheme.schemeCode: [code, cardSchemeCode]
+  Merchant.tradingName: [name]
+  OpenDispute: [CreateDispute]
+  SubmitDispute: [SubmitDisputeToCardScheme, SubmitToCardScheme, SubmitDisputeToScheme]
+either:
+  Dispute.status.type: [enum]
+  EvidenceFile.documentType.type: [enum]
+  EvidenceFile.receivedAt.type: [date]
+  Dispute.openedOn.type: [timestamp]
+  # The document says exactly one, the data has a dispute without a merchant. Flagging that is what counts.
+  involves.targetCardinality: ["0..1"]
+  # The rule itself is stated; whether the reverse is also "only once" can be read as the same sentence.
+  supports.sourceCardinality: ["1..n"]
+optional:
+  - Dispute.responseDeadline
+  - Dispute.outcome
+  - Dispute>banking.shared.Customer
+  - Merchant>banking.shared.Transaction
+  # Evidence files are received and recorded, although no step for it is described.
+  - AddEvidenceFile
+  - RecordEvidenceFile
+  - AddEvidence
+  # The text does not say what submitting changes in the dispute.
+  - "SubmitDispute: updates Dispute"
+conflicts: [involves.targetCardinality, Dispute.status]
+questions:
+  - about: The merchant's response deadline has not been agreed yet.
+    mentions: [[deadline], [merchant, reply], [merchant, respond]]
+evidence:
+  Dispute: [formal objection by a customer, gives every dispute a dispute number, "data:disputes"]
+  Merchant: [A merchant is a business that accepts card payments, "data:merchants"]
+  CardScheme: [handled under the rules of a card scheme, falls under exactly one card scheme, "data:card_schemes"]
+  EvidenceFile: [Customers support a dispute with evidence files, belongs to exactly one dispute, "data:dispute_evidence"]
+  concerns: [Every dispute concerns exactly one transaction, "data:disputes"]
+  involves: [Every dispute involves exactly one merchant, "data:disputes"]
+  fallsUnder: [Each dispute falls under exactly one card scheme, "data:disputes"]
+  supports: [An evidence file belongs to exactly one dispute, "data:dispute_evidence"]
+  OpenedInTime: [no more than 120 days after the transaction]
+  AmountWithinTransaction: [never higher]
+  HasEvidence: [only if it has at least one evidence file]
+  OpenDispute: [Disputes officers open a dispute]
+  SubmitDispute: [submit a dispute to the card scheme]
+  CloseDispute: [Only a disputes manager can close a dispute]
+optionalScenarios:
+  DisputedOnlyOnce:
+    - { given: { transaction: { type: Transaction, disputedBy: [] } }, expect: satisfied }
+    - { given: { transaction: { type: Transaction, disputedBy: [{ type: Dispute }] } }, expect: violated }
+scenarios:
+  OpenedInTime:
+    - given: { dispute: { type: Dispute, openedOn: 0d, concerns: { type: Transaction, bookedAt: -10d } } }
+      expect: satisfied
+    - given: { dispute: { type: Dispute, openedOn: 0d, concerns: { type: Transaction, bookedAt: -120d } } }
+      expect: satisfied
+    - given: { dispute: { type: Dispute, openedOn: 0d, concerns: { type: Transaction, bookedAt: -121d } } }
+      expect: violated
+    - given: { dispute: { type: Dispute, openedOn: 0d, concerns: { type: Transaction, bookedAt: unknown } } }
+      expect: indeterminate
+  AmountWithinTransaction:
+    - given: { dispute: { type: Dispute, disputedAmount: 40, concerns: { type: Transaction, amount: 55.20 } } }
+      expect: satisfied
+    - given: { dispute: { type: Dispute, disputedAmount: 55.20, concerns: { type: Transaction, amount: 55.20 } } }
+      expect: satisfied
+    - given: { dispute: { type: Dispute, disputedAmount: 60, concerns: { type: Transaction, amount: 55.20 } } }
+      expect: violated
+    - given: { dispute: { type: Dispute, disputedAmount: 40, concerns: { type: Transaction, amount: unknown } } }
+      expect: indeterminate
+  HasEvidence:
+    - given: { dispute: { type: Dispute, supportedBy: [{ type: EvidenceFile }] } }
+      expect: satisfied
+    - given: { dispute: { type: Dispute, supportedBy: [] } }
+      expect: violated
+    - given: { dispute: { type: Dispute, supportedBy: unknown } }
+      expect: indeterminate

@@ -1,0 +1,31 @@
+namespace: streaming.membership
+description: Memberships of the streaming service
+objectTypes:
+  Member:
+    description: A person who has registered for the streaming service.
+    synonyms: [subscriber]
+    identity: [memberId]
+    properties:
+      memberId: { type: string, required: true }
+      joinedOn: { type: date, required: true }
+      status: { type: enum, values: [active, cancelled], required: true }
+  Plan:
+    description: What a member pays for and may use.
+    identity: [planCode]
+    properties:
+      planCode: { type: string, required: true }
+      name: { type: string, required: true }
+      monthlyPrice: { type: decimal, required: true }
+relationshipTypes:
+  subscribesTo:
+    description: The plan a member pays for.
+    source: Member
+    target: Plan
+    inverseName: subscribers
+    targetCardinality: 1..1
+rules:
+  MemberIsActive:
+    description: Only active members can watch.
+    parameters: { member: object-ref<Member> }
+    condition: member.status == 'active'
+    message: This membership is not active.
