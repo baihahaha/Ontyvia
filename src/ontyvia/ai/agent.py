@@ -12,7 +12,7 @@ import json
 import logging
 import uuid
 
-from ontyvia.ai.discovery import Draft, Findings, Library, bottom_up, converge, describe, top_down
+from ontyvia.ai.discovery import Draft, Findings, Library, bottom_up, contradictions, converge, describe, top_down
 from ontyvia.ai.llm import Gateway, Tool, Turn
 from ontyvia.ai.vectors import VectorIndex
 from ontyvia.core.metamodel import NAMESPACE_PATTERN, Model
@@ -190,9 +190,13 @@ class _Session:
                     if f"asset:{s}.{a}" not in self.findings]
         if missing:
             raise InvalidRequest(f"Not read yet: {', '.join(missing)}. Extract or analyze these first")
+        conflicts, questions = contradictions(self.e.gateway, self.e.actor.id, [
+            self.e.library.get(d) for d in dict.fromkeys(self.request.documents)])
         # Work on copies so that converging again starts from the original findings.
         self.draft = converge(self.request.namespace, self.request.description,
-                              copy.deepcopy(list(self.findings.values())), self.e.registry.catalog(), self.e.index.embedder)
+                              copy.deepcopy(list(self.findings.values())), self.e.registry.catalog(), self.e.index.embedder,
+                              conflicts)
+        self.draft.questions += questions
         return {"definitions": [f"{c.kind} {c.name}" for c in self.draft.changes if c.name], "reused": self.draft.reused,
                 "leftOut": self.draft.dropped, "openQuestions": self.draft.questions}
 

@@ -131,6 +131,11 @@ def reading_section(case: Case, p: Prediction) -> str:
     out, texts = [], documents(case)
     for x in p.trace.get("extractions", []):
         data, text, rows = x["data"], texts.get(x["document"], ""), []
+        if "contradictions" in data:
+            pairs = [f"<q>{E(c['firstQuote'])}</q> ({E(c['firstSource'])}) against <q>{E(c['secondQuote'])}</q> "
+                     f"({E(c['secondSource'])})" for c in data["contradictions"]]
+            out.append(fold(f"Documents compared with each other, by the model: {len(pairs)} contradictions", bullets(pairs)))
+            continue
         for o in data.get("objects", []):
             props = {q["name"]: q for q in o.get("properties", [])}
             rows.append(["object", E(o["name"]), sketch("objectType", o | {"properties": props}), quote_note(o["quote"], text)])

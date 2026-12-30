@@ -74,11 +74,11 @@ evidence:
   AcceptOffer: [An applicant can accept an offer]
 scenarios:
   AmountWithinLimits:
-    - { given: { application: { type: LoanApplication, requestedAmount: 1000 } }, expect: satisfied }
-    - { given: { application: { type: LoanApplication, requestedAmount: 50000 } }, expect: satisfied }
-    - { given: { application: { type: LoanApplication, requestedAmount: 999 } }, expect: violated }
-    - { given: { application: { type: LoanApplication, requestedAmount: 50001 } }, expect: violated }
-    - { given: { application: { type: LoanApplication, requestedAmount: unknown } }, expect: indeterminate }
+    - { given: { application: { type: LoanApplication, requestedAmount: 1000, termMonths: 12 } }, expect: satisfied }
+    - { given: { application: { type: LoanApplication, requestedAmount: 50000, termMonths: 12 } }, expect: satisfied }
+    - { given: { application: { type: LoanApplication, requestedAmount: 999, termMonths: 12 } }, expect: violated }
+    - { given: { application: { type: LoanApplication, requestedAmount: 50001, termMonths: 12 } }, expect: violated }
+    - { given: { application: { type: LoanApplication, requestedAmount: unknown, termMonths: 12 } }, expect: indeterminate }
   AffordableDebt:
     - given: { application: { type: LoanApplication, madeBy: [{ type: Applicant, monthlyIncome: 3000, monthlyDebtPayments: 1200 }] } }
       expect: satisfied

@@ -134,7 +134,7 @@ class Binary(Node):
 # ---------------------------------------------------------------- parser
 
 TOKEN = re.compile(
-    r"\s*(?:(?P<num>\d+(?:\.\d+)?)|(?P<str>'(?:[^'\\]|\\.)*')|(?P<name>[A-Za-z_]\w*)"
+    r"\s*(?:(?P<num>\d+(?:\.\d+)?)|(?P<str>'(?:[^'\\]|\\.)*'|\"(?:[^\"\\]|\\.)*\")|(?P<name>[A-Za-z_]\w*)"
     r"|(?P<op>=>|==|!=|<=|>=|&&|\|\||[-+*/<>!().,\[\]]))"
 )
 PRECEDENCE = {"||": 1, "&&": 2, "==": 3, "!=": 3, "<": 3, "<=": 3, ">": 3, ">=": 3, "in": 3,
@@ -411,6 +411,9 @@ class Checker:
         if len(n.args) not in ((2,) if needs_lambda else (1, 2)):
             raise ExprError(f"{n.name} takes a collection" + (" and a condition" if needs_lambda else ""))
         coll = self.check(n.args[0])
+        if isinstance(n.args[0], Get) and n.args[0].to_one:
+            # A relationship with at most one target is a collection of none or one here.
+            n.args[0].to_one, coll = False, T("object-set", coll.arg)
         if not coll.is_collection:
             raise ExprError(f"{n.name} needs a collection, not {coll}")
         item = T("object-ref", coll.arg) if coll.name == "object-set" else coll.arg

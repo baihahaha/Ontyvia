@@ -22,18 +22,29 @@ What has been built, how it was tested, and what remains untested. The reasons b
 - [Benchmark](../benchmarks/README.md) with six cases (nine documents, 19 tables), two of them held out. Scoring is automatic and costs nothing without a real model. Every run also produces a page that traces each result from the input to the score, for review by a person. The answer keys have not been reviewed yet.
 - GitHub runs all tests and the style check on every push to `main` and on pull requests. No key or real model is needed.
 
-Weaknesses it has shown so far. They are not fixed yet:
+### 2026-12-29: weaknesses found by the benchmark
 
-| Finding | Seen in |
+Fixed, with tests in `tests/test_discovery.py`:
+
+| Weakness | Now |
 |---|---|
-| Relationships that get the same name overwrite each other without a word. This happens when several tables refer to the same object. | `cards` |
-| New properties and allowed values of a concept that already exists are dropped, and an existing relationship is proposed again under a new name | `membership` |
+| Rules with text in double quotes, such as `status == "approved"`, were rejected, and so was every action that depends on them | Both kinds of quotes work |
+| A rule that counts a link with at most one target was rejected | Such a link counts as none or one |
+| New properties and allowed values of a published concept were dropped, and a published relationship was proposed again | They are proposed as additions. Nothing published is removed (D30). |
+| Relationships with the same name overwrote each other | Each gets its own name, and the actions and rules that use it follow |
+| `Chargeback` and `Dispute`, or `DisputeEvidence` and `EvidenceFile`, became separate concepts | Synonyms are found whatever the order of the documents, and a table can be recognized by its properties (D31) |
+| Contradicting documents were not noticed | The model compares the documents, and only quotes that really exist count (D32) |
+| `OPEN` in the data and `open` in the document counted as different codes | They are one code, and the suggested mapping translates it |
+
+Still open:
+
+| Weakness | Seen in |
+|---|---|
 | A link between tables is found only if it is a declared foreign key or refers to an object that already has data | `cards` |
 | Dates stored as text are recognized only under some column names | `cards` |
-| A rule that writes text in double quotes, such as `status == "approved"`, is rejected, and so is every action that depends on it. Only single quotes are understood. | `loans`, `membership` |
-| A rule that counts a link with at most one target is rejected | `disputes`, `membership` |
-| When two words or names mean the same thing, both can be defined as separate concepts: `Chargeback` and `Dispute`, `DisputeEvidence` and `EvidenceFile` | `disputes` |
-| Two documents that contradict each other are not compared, because each is read on its own. Both rules are proposed without a question. | `loans` |
+| The model is not told which rules exist, so it can propose a published rule again under another name | `membership` |
+| An action is left out when one of its rules cannot be written as a condition, such as "only a manager". A question says so. | `disputes` |
+| The comparison of documents sometimes reports a contradiction that is none (one of three runs) | `disputes` |
 
 ### 2026-12-29: fixes after the second architecture review
 
@@ -99,7 +110,7 @@ An external review listed 16 findings. The ones below were reproduced first and 
 
 ## 3. Automated tests
 
-**Last run 2026-12-29: 253 passed, 0 failed.** The code style check (Ruff) also passes. These tests use no real model and need no key.
+**Last run 2026-12-29: 273 passed, 0 failed.** The code style check (Ruff) also passes. These tests use no real model and need no key.
 
 | Suite | Passed | Covers |
 |---|---|---|
@@ -107,6 +118,7 @@ An external review listed 16 findings. The ones below were reproduced first and 
 | `tests/test_runtime.py` | 49 | Objects across sources, filters, unknown values when a source is down, permissions, Actions, approval, duplicate and concurrent requests, recovery, the consumer example |
 | `tests/test_ai.py` | 22 | Discovery, evidence checks, blocking and masking of content, model adapters against simulated responses, vector search, HTTP API |
 | `tests/test_safety.py` | 75 | Approval after changes, unknown outcomes, answers of executing systems, outdated and contradicting evidence, invented value lists, contradicting or incomplete links, hidden values, filters, duplicate keys, what a model may see, invalid agent requests |
+| `tests/test_discovery.py` | 20 | Merging several documents and tables: synonyms, equal names, links, additions to published concepts, codes, contradictions, both kinds of quotes |
 | `tests/test_benchmark.py` | 45 | Every answer key is valid and earns full marks, wrong answers lose points in the right area, the budget is never exceeded even by parallel calls, saved answers get the same score again, the review page shows every expected element, held-out mistakes stay out of reports |
 
 Run them with `uv run --all-extras pytest`.
@@ -115,17 +127,19 @@ Run them with `uv run --all-extras pytest`.
 
 ### Benchmark with Claude Haiku 5.5, 2026-12-29
 
-Six cases, three rounds, 109 calls. Cost: 0.12 USD, of a limit of 0.25. **Provisional: the answer keys have not been reviewed.**
+Six cases, three rounds, before and after the fixes above. Both runs are scored with the same answer keys. Cost: 0.12 and 0.13 USD, each with a limit of 0.25. **Provisional: the answer keys have not been reviewed.**
 
-| Area | F1 | Right | Missed | Invented |
-|---|---|---|---|---|
-| Concepts | 93% | 519 | 39 | 41 |
-| Relationships | 88% | 162 | 27 | 19 |
-| Rules and actions | 68% | 89 | 67 | 17 |
-| Conflicts and questions | 95% | 30 | 3 | 0 |
-| Evidence | 91% | 159 | 33 | 0 |
+| Area (F1) | Before | After | After: right, missed, invented |
+|---|---|---|---|
+| Concepts | 93% | 97% | 546, 12, 19 |
+| Relationships | 88% | 97% | 180, 9, 4 |
+| Rules and actions | 68% | 93% | 146, 10, 13 |
+| Conflicts and questions | 95% | 100% | 33, 0, 0 |
+| Evidence | 91% | 98% | 184, 8, 0 |
 
-- Rules and actions were first scored at 61%. The verdicts of the development cases were then checked against the documents, and several blamed the model for things the text does say, such as "one or two people". The keys were corrected and the same answers scored again. The held-out keys were corrected in the same way without looking at the answers, and their scores did not change.
+- The held-out cases improved as well. Rules and actions went from 56–59% to 92–96% in `complaints` and from 43–57% to 80–88% in `transfers`. Their mistakes were not looked at.
+- The answer keys were corrected after each run where they blamed the model for something the text does say. This changed rules and actions from 61% to 68% in the first run, and from 91% to 93% in the second. No correction changed the score of a held-out case.
+- One error of the second run was fixed afterwards and is not in these numbers: a concept that the model names in full, such as `streaming.membership.Plan`, became a new one.
 - The review page was opened in Chrome: choosing a case, judging a row and copying the review work.
 
 ### Real model: Claude Haiku 5.5, 2026-12-28
@@ -142,7 +156,6 @@ Input: one short document and two small tables about card disputes. The document
 - Relationships were also correct in three runs on the sanctions policy, which was not used to improve the instructions.
 - The confidential case note was blocked before anything was sent.
 - After the review fixes, three more runs gave the same quality: cardinalities and the conflict were right in all three, and all rules and Actions were valid in two.
-- Not repeated since the changes of 2026-12-29, which affect lists of allowed values and conflicts.
 - Cost: 0.08 USD for all runs, about half a cent per agent run.
 
 ### Prototype, 2026-12-26

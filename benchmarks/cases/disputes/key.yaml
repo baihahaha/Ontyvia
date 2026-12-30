@@ -28,6 +28,8 @@ optional:
   - AddEvidenceFile
   - RecordEvidenceFile
   - AddEvidence
+  - AttachEvidenceFile
+  - AttachEvidence
   # The text does not say what submitting changes in the dispute.
   - "SubmitDispute: updates Dispute"
 conflicts: [involves.targetCardinality, Dispute.status]
