@@ -20,6 +20,7 @@ objectTypes:
       name: { type: string, required: true }
       monthlyIncome: { type: decimal }
       monthlyDebtPayments: { type: decimal }
+      incomeVerified: { type: boolean }
   CreditReport:
     kind: event
     description: A statement from the credit bureau about one applicant at a given moment.
@@ -74,14 +75,26 @@ rules:
     parameters: { offer: object-ref<Offer> }
     condition: days_since(offer.validUntil) <= 0
     message: The offer has expired.
+  ApplicationIsApproved:
+    description: The bank makes an offer only for an approved application.
+    parameters: { application: object-ref<LoanApplication> }
+    condition: application.status == 'approved'
+    message: The application has not been approved.
+  IncomeIsVerified:
+    description: No decision can be taken if the income has not been verified.
+    parameters: { application: object-ref<LoanApplication> }
+    condition: all(application.madeBy, a => a.incomeVerified)
+    message: The income of an applicant has not been verified.
 actionTypes:
   ApproveLoanApplication:
     description: A credit officer approves an application.
     parameters: { application: { type: object-ref<LoanApplication> } }
+    preconditions: [{ rule: IncomeIsVerified }]
     effects: [{ updates: LoanApplication }]
   DeclineLoanApplication:
     description: A credit officer declines an application.
     parameters: { application: { type: object-ref<LoanApplication> } }
+    preconditions: [{ rule: IncomeIsVerified }]
     effects: [{ updates: LoanApplication }]
   MakeOffer:
     description: The bank makes an offer for an approved application.
@@ -89,6 +102,7 @@ actionTypes:
       application: { type: object-ref<LoanApplication> }
       interestRate: { type: decimal }
       validUntil: { type: date }
+    preconditions: [{ rule: ApplicationIsApproved }]
     effects: [{ creates: Offer }]
   AcceptOffer:
     description: An applicant accepts an offer.

@@ -37,6 +37,9 @@ def explain(claim: tuple, word: str) -> str:
         return f"{name} is missing" if word == "missed" else f"{name} is not expected"
     if kind == "evidence":
         return "no evidence that fits" if word == "missed" else f"evidence that does not fit: “{value}”"
+    if kind == "permission":
+        return (f"nothing says that only this role may do it: {value}" if word == "missed"
+                else f"the input does not limit {name} to this role: {value}")
     side = "expected" if word == "missed" else "found"
     return f"{side} {({'values': 'allowed values', 'identity': 'business key'}).get(kind, kind)} of {name}: {value}"
 

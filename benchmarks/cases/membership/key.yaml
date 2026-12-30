@@ -4,7 +4,7 @@ aliases:
   PauseMembership: [PauseMember, Pause]
 either:
   Member.pausedOn.type: [timestamp]
-optional: [Household>Plan, CreateHousehold, AddMemberToHousehold, JoinHousehold]
+optional: [Household>Plan, CreateHousehold, AddMemberToHousehold, JoinHousehold, "PauseMembership: member"]
 conflicts: []
 questions:
   - about: Whether all members of a household must have the same plan.

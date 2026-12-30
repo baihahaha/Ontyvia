@@ -1,6 +1,6 @@
 # Progress and Test Log
 
-**Updated:** 2026-12-29
+**Updated:** 2026-12-30
 
 What has been built, how it was tested, and what remains untested. The reasons behind design choices are in [Decisions and Open Questions](decisions-and-open-questions.md). Newest entries come first in each section.
 
@@ -16,6 +16,10 @@ What has been built, how it was tested, and what remains untested. The reasons b
 | Login, external query engine, PostgreSQL and other connectors, CSV and Parquet | Not built |
 
 ## 2. What was done
+
+### 2026-12-30: clearly stated rules are required
+
+The product owner decided that a clearly stated rule must be found (D33). The answer keys now require five things that were optional or not scored: an offer only for an approved application, no decision without verified income (`loans`), a severity from 1 to 5 (`complaints`), release only of a held order (`transfers`), and that only a disputes manager can close a dispute (`disputes`). They were chosen from the documents, without looking at mistakes in the held-out cases.
 
 ### 2026-12-29: extraction benchmark and automatic tests
 
@@ -44,6 +48,7 @@ Still open:
 | Dates stored as text are recognized only under some column names | `cards` |
 | The model is not told which rules exist, so it can propose a published rule again under another name | `membership` |
 | An action is left out when one of its rules cannot be written as a condition, such as "only a manager". A question says so. | `disputes` |
+| Discovery never proposes a Policy, so "only a disputes manager can close a dispute" becomes a question at best | `disputes` |
 | The comparison of documents sometimes reports a contradiction that is none (one of three runs) | `disputes` |
 
 ### 2026-12-29: fixes after the second architecture review
@@ -110,7 +115,7 @@ An external review listed 16 findings. The ones below were reproduced first and 
 
 ## 3. Automated tests
 
-**Last run 2026-12-29: 273 passed, 0 failed.** The code style check (Ruff) also passes. These tests use no real model and need no key.
+**Last run 2026-12-30: 278 passed, 0 failed.** The code style check (Ruff) also passes. These tests use no real model and need no key.
 
 | Suite | Passed | Covers |
 |---|---|---|
@@ -119,7 +124,7 @@ An external review listed 16 findings. The ones below were reproduced first and 
 | `tests/test_ai.py` | 22 | Discovery, evidence checks, blocking and masking of content, model adapters against simulated responses, vector search, HTTP API |
 | `tests/test_safety.py` | 75 | Approval after changes, unknown outcomes, answers of executing systems, outdated and contradicting evidence, invented value lists, contradicting or incomplete links, hidden values, filters, duplicate keys, what a model may see, invalid agent requests |
 | `tests/test_discovery.py` | 20 | Merging several documents and tables: synonyms, equal names, links, additions to published concepts, codes, contradictions, both kinds of quotes |
-| `tests/test_benchmark.py` | 45 | Every answer key is valid and earns full marks, wrong answers lose points in the right area, the budget is never exceeded even by parallel calls, saved answers get the same score again, the review page shows every expected element, held-out mistakes stay out of reports |
+| `tests/test_benchmark.py` | 50 | Every answer key is valid and earns full marks, wrong answers lose points in the right area, the budget is never exceeded even by parallel calls, saved answers get the same score again, the review page shows every expected element, held-out mistakes stay out of reports |
 
 Run them with `uv run --all-extras pytest`.
 
@@ -131,14 +136,15 @@ Six cases, three rounds, before and after the fixes above. Both runs are scored 
 
 | Area (F1) | Before | After | After: right, missed, invented |
 |---|---|---|---|
-| Concepts | 93% | 97% | 546, 12, 19 |
+| Concepts | 93% | 97% | 552, 12, 19 |
 | Relationships | 88% | 97% | 180, 9, 4 |
-| Rules and actions | 68% | 93% | 146, 10, 13 |
+| Rules and actions | 66% | 93% | 169, 14, 13 |
 | Conflicts and questions | 95% | 100% | 33, 0, 0 |
-| Evidence | 91% | 98% | 184, 8, 0 |
+| Evidence | 89% | 98% | 196, 8, 0 |
 
-- The held-out cases improved as well. Rules and actions went from 56–59% to 92–96% in `complaints` and from 43–57% to 80–88% in `transfers`. Their mistakes were not looked at.
+- The held-out cases improved as well. Rules and actions went from 60–63% to 92–96% in `complaints` and from 38–50% to 84–90% in `transfers`. Their mistakes were not looked at.
 - The answer keys were corrected after each run where they blamed the model for something the text does say. This changed rules and actions from 61% to 68% in the first run, and from 91% to 93% in the second. No correction changed the score of a held-out case.
+- On 2026-12-30 both runs were scored again after the keys became stricter (D33), and the table shows the new numbers. Rules and actions went from 68% to 66% in the first run and stayed at 93% in the second. This time held-out scores changed too.
 - One error of the second run was fixed afterwards and is not in these numbers: a concept that the model names in full, such as `streaming.membership.Plan`, became a new one.
 - The review page was opened in Chrome: choosing a case, judging a row and copying the review work.
 

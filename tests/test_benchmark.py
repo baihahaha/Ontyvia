@@ -199,6 +199,32 @@ def test_a_wrong_effect_and_a_missing_precondition_are_noticed():
     assert x.invented == [("effect", "SubmitDispute", "deletes", "Dispute")]
 
 
+def test_who_may_do_something_must_be_found_if_the_text_limits_it():
+    def policy(action, role):
+        return {"subject": {"roles": [role]}, "operation": "invoke", "resources": [action], "effect": "allow"}
+
+    def edit(d):
+        d["policies"] = {"A": policy("OpenDispute", "DisputesOfficer"), "B": policy("SubmitDispute", "cashier")}
+
+    x = result(DISPUTES, edit)["rules and actions"]
+    assert x.missed == [("permission", "CloseDispute", "dispute manager")]
+    assert x.invented == [("permission", "SubmitDispute", "cashier")]  # the officer is in the text, but not as a limit
+
+
+@pytest.mark.parametrize("case, rule, action", [("loans", "ApplicationIsApproved", "MakeOffer"),
+    ("loans", "IncomeIsVerified", "ApproveLoanApplication"), ("transfers", "OrderIsHeld", "ReleaseTransferOrder"),
+    ("complaints", "SeverityInRange", None)])
+def test_a_clearly_stated_rule_must_be_found(case, rule, action):
+    def edit(d):
+        del d["rules"][rule]
+        for a in d["actionTypes"].values():
+            a["preconditions"] = [p for p in a.get("preconditions", []) if p["rule"] != rule]
+
+    missed = result(ALL[case], edit)["rules and actions"].missed
+    assert ("rule", rule) in missed
+    assert not action or ("precondition", action, rule) in missed
+
+
 def test_conflicts_questions_and_evidence():
     p = answer(DISPUTES)
     p.remarks = ["Is it sunny?"]

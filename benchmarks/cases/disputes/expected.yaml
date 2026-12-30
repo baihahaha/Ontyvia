@@ -90,3 +90,10 @@ actionTypes:
     description: Closes a dispute and records the outcome.
     parameters: { dispute: { type: object-ref<Dispute> } }
     effects: [{ updates: Dispute }]
+policies:
+  ManagersCloseDisputes:
+    description: Only a disputes manager can close a dispute.
+    subject: { roles: [disputes-manager] }
+    operation: invoke
+    resources: [CloseDispute]
+    effect: allow

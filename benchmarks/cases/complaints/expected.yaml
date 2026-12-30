@@ -72,6 +72,11 @@ rules:
     parameters: { complaint: object-ref<Complaint> }
     condition: complaint.category != 'safety'
     message: Safety complaints go to the safety team.
+  SeverityInRange:
+    description: The severity of a complaint is a number from 1 to 5.
+    parameters: { complaint: object-ref<Complaint> }
+    condition: complaint.severity >= 1 && complaint.severity <= 5
+    message: The severity must be from 1 to 5.
 actionTypes:
   IssueVoucher:
     description: Support issues a voucher for a complaint.

@@ -199,6 +199,13 @@ def behavior_claims(n: Names, catalog: Catalog, rules: dict[str, str], harmless=
         for p in a.preconditions:
             if p.rule in rules:  # a rule that is itself wrong is counted already
                 out.add(("precondition", label, rules[p.rule]))
+    for policy in n.own(catalog, "policy").values():
+        if (policy.operation, policy.effect) != ("invoke", "allow"):
+            continue
+        for resource in policy.resources:  # nothing is allowed without a policy, so "allow" means "only"
+            name = resource.rpartition(".")[2]
+            if label := name if catalog is n.gold else n.actions.get(name):
+                out |= {("permission", label, " ".join(plain(role))) for role in policy.subject.roles}
     return out
 
 
@@ -421,6 +428,8 @@ class Score:
 def score(case: Case, p: Prediction) -> Score:
     n = Names(case, p.catalog)
     optional = {o if ": " in o else _parts(o) for o in case.key.get("optional") or []}
+    written = [o.partition(": ") for o in optional if isinstance(o, str)]
+    optional |= {f"{name}: {' '.join(plain(role))}" for name, _, role in written}
     gold_rules = {r: r for r in n.own(n.gold, "rule")}
     matched, near = match_rules(n, p.catalog)
     harmless = set(match_rules(n, p.catalog, "optionalScenarios")[0]) - set(matched)

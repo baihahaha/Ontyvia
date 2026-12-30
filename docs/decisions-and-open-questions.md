@@ -1,6 +1,6 @@
 # Decisions and Open Questions
 
-**Updated:** 2026-12-28
+**Updated:** 2026-12-30
 **Applies to:** [Product Definition v0.3](product-definition.md), [Meta-model v0.2](ontology-meta-model.md) and the first prototype
 
 This file records what has been decided, and what is still open together with the answer the prototype currently uses. When a question is settled, move it to the decisions.
@@ -45,7 +45,7 @@ Each has a working answer, so nothing is blocked. The ones worth settling first 
 |---|---|---|
 | **Q17** | Which content may be sent to an external model? | Up to `internal`, with emails, phone and account numbers masked. A local model may see everything. Masking is pattern-based and will miss some personal data, names in particular. |
 | **Q18** | Which model should be the default? | None; the offline pattern matcher runs without a key. Claude Haiku 5.5 handled the small card-disputes example well (2026-12-28, see Q19). Larger material and other models are untested. |
-| **Q19** | How is extraction quality measured? | By hand so far, on one short document and two tables. With Claude Haiku 5.5, six of six runs got cardinalities right and flagged the planted conflict, and five of six kept every rule and action. Since 2026-12-29 there is a [benchmark](../benchmarks/README.md) of six cases with automatic scoring. With Haiku 5.5, F1 is now 97% for concepts and relationships and 93% for rules and actions, up from 68% before the weaknesses it showed were fixed. The answer keys have not been reviewed yet, so these numbers are provisional. |
+| **Q19** | How is extraction quality measured? | By hand so far, on one short document and two tables. With Claude Haiku 5.5, six of six runs got cardinalities right and flagged the planted conflict, and five of six kept every rule and action. Since 2026-12-29 there is a [benchmark](../benchmarks/README.md) of six cases with automatic scoring. With Haiku 5.5, F1 is now 97% for concepts and relationships and 93% for rules and actions, up from 66% before the weaknesses it showed were fixed. The answer keys have not been reviewed yet, so these numbers are provisional. |
 | **Q20** | Can people pause and correct a running agent? | No. A run finishes, and people correct its proposal. |
 
 ## 2. Decisions
@@ -100,6 +100,9 @@ Each has a working answer, so nothing is blocked. The ones worth settling first 
 | D30 | Discovery may add properties and allowed values to a published concept of its own namespace. It never changes or removes what is published, and only asks about it. | A document or table shows part of the picture. Leaving something out does not mean it is no longer valid. |
 | D31 | Candidates with a common name or synonym are one concept. A table and a described object with related names are also one if at least two properties, and half of those described, match. The proposal states this as an assumption. | Duplicates split the meaning. A reviewer can still separate them. |
 | D32 | When a request names several documents, the model also compares them. Contradictions become questions and assumptions, never decisions. | Each document is read on its own, so nothing else would notice. Which one is right is for people to decide. |
+| D33 | A rule that a document clearly states must be found, including who alone may do something. The benchmark counts a missing one as a mistake. Decided by the product owner, 2026-12-30. | If a rule is missing from the ontology, nobody who uses the ontology knows it exists. |
+| D34 | When sources disagree, Ontyvia shows the conflict and a person decides. Confirmed by the product owner, 2026-12-30. | Ontyvia can see that two sources differ, but not why. |
+| D35 | Ontyvia checks an Action and passes it on, and refuses it if a required rule is not met. The business system makes the change; the decision to act stays with the person, application or agent. Confirmed by the product owner, 2026-12-30. | Rules are kept in one place, and agents cannot skip them on this path. |
 
 ### Technology, for the prototype only
 

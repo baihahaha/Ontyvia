@@ -64,10 +64,16 @@ rules:
     parameters: { beneficiary: object-ref<Beneficiary> }
     condition: days_since(beneficiary.addedOn) >= 4
     message: The beneficiary was added too recently.
+  OrderIsHeld:
+    description: Only a transfer order that was held can be released.
+    parameters: { transferOrder: object-ref<TransferOrder> }
+    condition: transferOrder.status == 'held'
+    message: The order is not held.
 actionTypes:
   ReleaseTransferOrder:
     description: A payments officer releases an order that was held.
     parameters: { transferOrder: { type: object-ref<TransferOrder> } }
+    preconditions: [{ rule: OrderIsHeld }]
     effects: [{ updates: TransferOrder }]
   RejectTransferOrder:
     description: A payments officer rejects an order.

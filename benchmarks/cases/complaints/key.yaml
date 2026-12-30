@@ -13,7 +13,8 @@ either:
   # The handbook says exactly one, the data has a complaint without an order.
   isAbout.targetCardinality: ["0..1"]
   belongsTo.sourceCardinality: ["1..n"]
-optional: [Voucher>consumer.shared.User, Voucher>consumer.shared.Order, SubmitComplaint, RaiseComplaint, ReportComplaint, Complaint.status, AddMessage, RecordMessage]
+optional: [Voucher>consumer.shared.User, Voucher>consumer.shared.Order, SubmitComplaint, RaiseComplaint, ReportComplaint, Complaint.status, AddMessage, RecordMessage,
+  "IssueVoucher: support", "CloseComplaint: support"]
 conflicts: [isAbout.targetCardinality]
 questions:
   - about: Whether drivers can complain too.
@@ -22,11 +23,6 @@ optionalScenarios:
   NoVoucherYet:
     - { given: { complaint: { type: Complaint, compensatedBy: [] } }, expect: satisfied }
     - { given: { complaint: { type: Complaint, compensatedBy: [{ type: Voucher }] } }, expect: violated }
-  SeverityInRange:
-    - { given: { complaint: { type: Complaint, severity: 1 } }, expect: satisfied }
-    - { given: { complaint: { type: Complaint, severity: 5 } }, expect: satisfied }
-    - { given: { complaint: { type: Complaint, severity: 0 } }, expect: violated }
-    - { given: { complaint: { type: Complaint, severity: 6 } }, expect: violated }
 evidence:
   Complaint: [report by a rider or an eater, Each complaint gets a ticket number, "data:complaints"]
   Message: [A message is something that was said, All messages between the customer, "data:complaint_messages"]
@@ -37,6 +33,7 @@ evidence:
   issuedFor: [Each voucher is issued for exactly one complaint, "data:vouchers"]
   ComplainedInTime: [14 days after placing the order]
   VoucherValueAllowed: [at most 25 euros]
+  SeverityInRange: [a severity from 1 to 5]
   NoVoucherForSafety: ["For safety complaints, there is no voucher"]
   IssueVoucher: [Support can issue a voucher]
   CloseComplaint: [Support closes a complaint]
@@ -59,3 +56,9 @@ scenarios:
       expect: violated
     - given: { voucher: { type: Voucher, issuedFor: { type: Complaint, category: unknown } } }
       expect: indeterminate
+  SeverityInRange:
+    - { given: { complaint: { type: Complaint, severity: 1 } }, expect: satisfied }
+    - { given: { complaint: { type: Complaint, severity: 5 } }, expect: satisfied }
+    - { given: { complaint: { type: Complaint, severity: 0 } }, expect: violated }
+    - { given: { complaint: { type: Complaint, severity: 6 } }, expect: violated }
+    - { given: { complaint: { type: Complaint, severity: unknown } }, expect: indeterminate }

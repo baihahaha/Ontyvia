@@ -44,7 +44,7 @@ An answer is split into small claims, such as "a Dispute has a status" or "that 
 |---|---|
 | Concepts | Objects, business keys, properties, types and lists of allowed values. Defining an existing concept again counts as invented. |
 | Relationships | Both ends and both cardinalities. It does not matter from which side a relationship is declared. |
-| Rules and actions | Rules are run on prepared situations and must give the right result in all of them, including "unknown". Their wording does not matter. Actions need the right objects, effects and preconditions. |
+| Rules and actions | Rules are run on prepared situations and must give the right result in all of them, including "unknown". Their wording does not matter. Actions need the right objects, effects and preconditions. A clearly stated rule must be found (D33). If the text says that only one role may do something, a Policy must say so. |
 | Conflicts and questions | Contradictions flagged on the right element, and open points raised as questions |
 | Evidence | Whether the quoted passage or table really supports the definition |
 

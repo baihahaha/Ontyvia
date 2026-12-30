@@ -6,6 +6,7 @@ aliases:
   LoanApplication.requestedAmount: [amount]
   Applicant.nationalIdNumber: [nationalId, idNumber]
   Applicant.monthlyDebtPayments: [monthlyDebtPayment, monthlyDebt, existingDebtPayments, monthlyPayments, monthlyPaymentsOnExistingDebts, monthlyExistingDebtPayments]
+  Applicant.incomeVerified: [verifiedIncome, isIncomeVerified, incomeIsVerified, monthlyIncomeVerified]
   CreditReport.obtainedAt: [obtainedOn, timeObtained, obtained]
   Offer.validUntil: [validUntilDate, expiryDate, expiresOn, expirationDate, validTo]
   Offer.interestRate: [rate]
@@ -20,11 +21,7 @@ either:
   CreditReport.score.type: [decimal]
   CreditReport.obtainedAt.type: [date]
 optional:
-  - Applicant.incomeVerified
   - LoanApplication>CreditReport
-  # "If the income has not been verified, no decision can be taken." How that is recorded is left open.
-  - IncomeVerified
-  - IncomeIsVerified
   # "Without it we cannot take the request any further."
   - ProofOfIncomeRequired
   - RequireProofOfIncome
@@ -36,6 +33,10 @@ optional:
   - "ApproveLoanApplication: AffordableDebt"
   # Accepting may be recorded on the offer or as a link.
   - "AcceptOffer: updates Offer"
+  # The text says who does this, but not that nobody else may.
+  - "ApproveLoanApplication: credit officer"
+  - "DeclineLoanApplication: credit officer"
+  - "AcceptOffer: applicant"
 conflicts: []
 questions:
   - about: The policy allows 84 months, the branch guide says 72.
@@ -54,9 +55,6 @@ optionalScenarios:
     - { given: { application: { type: LoanApplication, madeBy: [{ type: Applicant }] } }, expect: satisfied }
     - { given: { application: { type: LoanApplication, madeBy: [{ type: Applicant }, { type: Applicant }] } }, expect: satisfied }
     - { given: { application: { type: LoanApplication, madeBy: [{ type: Applicant }, { type: Applicant }, { type: Applicant }] } }, expect: violated }
-  OnlyForApprovedApplications:
-    - { given: { application: { type: LoanApplication, status: approved } }, expect: satisfied }
-    - { given: { application: { type: LoanApplication, status: submitted } }, expect: violated }
 evidence:
   LoanApplication: [request by one or two people to borrow money, identified by its application number]
   Applicant: [person who asks for a loan, identify applicants by their national ID]
@@ -68,6 +66,8 @@ evidence:
   AmountWithinLimits: ["at least 1,000 and at most 50,000"]
   AffordableDebt: [more than 40%]
   OfferIsValid: [only until the date on which it expires]
+  ApplicationIsApproved: [only for an approved application]
+  IncomeIsVerified: [If the income has not been verified]
   ApproveLoanApplication: [approves or declines a loan application]
   DeclineLoanApplication: [approves or declines a loan application]
   MakeOffer: [The bank makes an offer]
@@ -90,3 +90,11 @@ scenarios:
     - { given: { offer: { type: Offer, validUntil: 1d }, acceptedOn: 0d }, expect: satisfied }
     - { given: { offer: { type: Offer, validUntil: -1d }, acceptedOn: 0d }, expect: violated }
     - { given: { offer: { type: Offer, validUntil: unknown }, acceptedOn: 0d }, expect: indeterminate }
+  ApplicationIsApproved:
+    - { given: { application: { type: LoanApplication, status: approved } }, expect: satisfied }
+    - { given: { application: { type: LoanApplication, status: submitted } }, expect: violated }
+    - { given: { application: { type: LoanApplication, status: unknown } }, expect: indeterminate }
+  IncomeIsVerified:
+    - { given: { application: { type: LoanApplication, madeBy: [{ type: Applicant, incomeVerified: true }] } }, expect: satisfied }
+    - { given: { application: { type: LoanApplication, madeBy: [{ type: Applicant, incomeVerified: false }] } }, expect: violated }
+    - { given: { application: { type: LoanApplication, madeBy: [{ type: Applicant, incomeVerified: unknown }] } }, expect: indeterminate }

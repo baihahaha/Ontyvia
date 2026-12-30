@@ -9,7 +9,8 @@ aliases:
 either:
   Beneficiary.addedOn.type: [timestamp]
   LimitExemption.validUntil.type: [timestamp]
-optional: [TransferOrder>banking.shared.Transaction, SubmitTransferOrder, GiveTransferOrder, AddBeneficiary, RegisterBeneficiary, HoldTransferOrder]
+optional: [TransferOrder>banking.shared.Transaction, SubmitTransferOrder, GiveTransferOrder, AddBeneficiary, RegisterBeneficiary, HoldTransferOrder,
+  "ReleaseTransferOrder: payments officer", "RejectTransferOrder: payments officer"]
 conflicts: []
 questions:
   - about: Whether the waiting period applies to transfers between accounts of the same customer.
@@ -18,9 +19,6 @@ optionalScenarios:
   ExemptionStillCounts:
     - { given: { exemption: { type: LimitExemption, validUntil: 1d } }, expect: satisfied }
     - { given: { exemption: { type: LimitExemption, validUntil: -1d } }, expect: violated }
-  OrderIsHeld:
-    - { given: { transferOrder: { type: TransferOrder, status: held } }, expect: satisfied }
-    - { given: { transferOrder: { type: TransferOrder, status: executed } }, expect: violated }
 evidence:
   TransferOrder: [instruction by a customer to pay a beneficiary, A transfer order has an order number, "data:transfer_orders"]
   Beneficiary: [to whom a customer sends money, Beneficiaries have a beneficiary number, "data:beneficiaries"]
@@ -31,6 +29,7 @@ evidence:
   grantedTo: [permission for one customer, "data:limit_exemptions"]
   WithinLimit: ["may not be higher than 10,000 euros"]
   WaitingPeriodOver: [at least 4 days before the first transfer order]
+  OrderIsHeld: [can release a transfer order that was held]
   ReleaseTransferOrder: [can release a transfer order]
   RejectTransferOrder: [can also reject a transfer order]
 scenarios:
@@ -52,3 +51,7 @@ scenarios:
       expect: violated
     - given: { transferOrder: { type: TransferOrder, receivedAt: 0d, pays: { type: Beneficiary, addedOn: unknown } } }
       expect: indeterminate
+  OrderIsHeld:
+    - { given: { transferOrder: { type: TransferOrder, status: held } }, expect: satisfied }
+    - { given: { transferOrder: { type: TransferOrder, status: executed } }, expect: violated }
+    - { given: { transferOrder: { type: TransferOrder, status: unknown } }, expect: indeterminate }

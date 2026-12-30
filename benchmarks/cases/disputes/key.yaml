@@ -32,6 +32,9 @@ optional:
   - AttachEvidence
   # The text does not say what submitting changes in the dispute.
   - "SubmitDispute: updates Dispute"
+  # The text says who does this, but not that nobody else may.
+  - "OpenDispute: disputes officer"
+  - "SubmitDispute: disputes officer"
 conflicts: [involves.targetCardinality, Dispute.status]
 questions:
   - about: The merchant's response deadline has not been agreed yet.
