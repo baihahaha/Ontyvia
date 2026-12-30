@@ -313,6 +313,7 @@ def test_an_action_survives_a_check_that_cannot_be_used_but_says_so(extra):
     assert [p["rule"] for p in change.definition["preconditions"]] == ["Known"]
     assert any("check is missing: Complete" in a for a in change.assumptions)
     assert any("CloseOrder does not check Complete" in q for q in d.questions)
+    assert [m.split(" (")[0] for m in change.definition["missingChecks"]] == ["Complete"]
 
 
 def test_a_rule_without_a_condition_is_explained_on_the_action(tmp_path):
@@ -366,9 +367,30 @@ def test_contradictions_need_quotes_that_exist(tmp_path):
     f.evidence = [evidence("policy.md", "The term may not exceed 84 months.")]
     d = draft([f], conflicts=kept)
     assert any("guide.md contradicts this" in a for a in d.changes[-1].assumptions)
+    against, = [e for e in d.evidence if e.stance == "contradicts"]
+    assert against.source == "guide.md" and against.excerpt == "The longest term is 72 months."
 
 
 def test_a_failed_comparison_is_reported_and_does_not_end_the_run(tmp_path):
     docs = [Document("a.md", "", "x"), Document("b.md", "", "y")]
     _, (question,) = contradictions(Gateway(Comparer({"nonsense": 1}), Store(tmp_path / "x.db")), "agent", docs)
     assert "could not be compared" in question
+
+
+@pytest.mark.parametrize("text", [
+    "Clerks must not close orders.", "A clerk cannot close an order.", "Clerks may never close orders.",
+    "No clerk may close an order.", "Anyone except a clerk may close an order.", "Clerks aren't allowed to close orders."])
+def test_a_prohibition_never_becomes_a_permission(tmp_path, text):
+    found = extracted(tmp_path, text, actions=[{"name": "CloseOrder", "description": "d", "performedBy": ["clerk"],
+                                                "quote": text, "performerQuote": text}])
+    assert not found.of("policy") and any(text in q for q in found.questions)
+
+
+def test_all_conditions_of_an_action_count_wherever_they_are_written():
+    def known(source, name):
+        return rule(source, name, f"order.orderId != '{name}'", order="object-ref<Order>")
+
+    d = draft([obj("a.md", "Order", "orderId"), known("a.md", "First"), known("a.md", "Second"),
+               action("a.md", "CloseOrder", ["First", "Second"], order="object-ref<Order>")],
+              [known("b.md", "Third"), action("b.md", "CloseOrder", ["Third"], order="object-ref<Order>")])
+    assert {p["rule"] for p in definitions(d, "actionType")["CloseOrder"]["preconditions"]} == {"First", "Second", "Third"}

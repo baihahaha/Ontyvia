@@ -17,6 +17,28 @@ What has been built, how it was tested, and what remains untested. The reasons b
 
 ## 2. What was done
 
+### 2026-12-30: fixes after the third architecture review
+
+All findings below were reproduced first and are now covered by tests.
+
+| ID | Weakness | Now |
+|---|---|---|
+| P0-A | An action with a missing check could be approved without a reason, published and invoked | A reason is needed, and the action cannot be invoked until the check is settled (D37). If two documents name different conditions for an action, all of them count; before, some were left out. |
+| P0-B | Rules from documents that contradict each other counted as supported | They are conflicting and need a reason (D32) |
+| P0-C | "Clerks must not close orders" could become a permission for clerks if the model misread it | Such a passage only leads to a question, and every permission an agent proposes needs a reason (D38) |
+| P0-D | After an unknown outcome, a repeat could go to another object if the data had changed | It is not sent. An approval does not carry over either (D39). |
+| P0-E | A source that ignores case could leave out or misplace objects in range filters and sorting | Text is compared by character code everywhere (D40) |
+| P0-F | The benchmark gave full marks to an action that cannot work and to an invented quote beside a real one | Both count as mistakes, as do a changed policy condition and enforcement |
+| P1 | Saved answers and reviews did not notice a change in the example a case builds on; the cost of a call could be underestimated | Both are covered by fingerprints. The highest possible cost is assumed per call, and invalid limits are refused. |
+
+Limits that remain:
+
+- Whether a passage denies something is recognized by common English words. The reviewer's reason is the actual safeguard.
+- If the comparison of documents misses a contradiction, nothing else finds it, unless both define the same rule or link.
+- A missing check can be settled only by adding the rule or deciding that it is not needed. An executing system cannot yet declare that it guarantees the check.
+- An unknown outcome is still settled outside Ontyvia: there is no command to record it.
+- The benchmark does not run whole actions with different roles and approvals. Table mappings are not scored, and neither is whether a real quote fits when another one does.
+
 ### 2026-12-30: who may act, missing checks and published rules
 
 | Weakness | Now |
@@ -121,16 +143,16 @@ An external review listed 16 findings. The ones below were reproduced first and 
 
 ## 3. Automated tests
 
-**Last run 2026-12-30: 288 passed, 0 failed.** The code style check (Ruff) also passes. These tests use no real model and need no key.
+**Last run 2026-12-30: 310 passed, 0 failed.** The code style check (Ruff) also passes. These tests use no real model and need no key.
 
 | Suite | Passed | Covers |
 |---|---|---|
 | `tests/test_core.py` | 62 | Expression language, validation, compatibility, review and publishing, rollback, history that cannot be rewritten, core without any AI module |
 | `tests/test_runtime.py` | 49 | Objects across sources, filters, unknown values when a source is down, permissions, Actions, approval, duplicate and concurrent requests, recovery, the consumer example |
 | `tests/test_ai.py` | 22 | Discovery, evidence checks, blocking and masking of content, model adapters against simulated responses, vector search, HTTP API |
-| `tests/test_safety.py` | 75 | Approval after changes, unknown outcomes, answers of executing systems, outdated and contradicting evidence, invented value lists, contradicting or incomplete links, hidden values, filters, duplicate keys, what a model may see, invalid agent requests |
-| `tests/test_discovery.py` | 30 | Merging several documents and tables: synonyms, equal names, links, additions to published concepts, codes, contradictions, both kinds of quotes, who may act, missing checks, published rules |
-| `tests/test_benchmark.py` | 50 | Every answer key is valid and earns full marks, wrong answers lose points in the right area, the budget is never exceeded even by parallel calls, saved answers get the same score again, the review page shows every expected element, held-out mistakes stay out of reports |
+| `tests/test_safety.py` | 85 | Missing checks, reasons for permissions and contradictions, requests that stand for other objects, text comparison, approval after changes, unknown outcomes, answers of executing systems, outdated and contradicting evidence, invented value lists, contradicting or incomplete links, hidden values, filters, duplicate keys, what a model may see, invalid agent requests |
+| `tests/test_discovery.py` | 37 | Prohibitions, merging several documents and tables: synonyms, equal names, links, additions to published concepts, codes, contradictions, both kinds of quotes, who may act, missing checks, published rules |
+| `tests/test_benchmark.py` | 55 | Broken actions and invented quotes lose points, every answer key is valid and earns full marks, wrong answers lose points in the right area, the budget is never exceeded even by parallel calls, saved answers get the same score again, the review page shows every expected element, held-out mistakes stay out of reports |
 
 Run them with `uv run --all-extras pytest`.
 
@@ -150,6 +172,8 @@ Same six cases and answer keys, before and after the four fixes above. **Provisi
 
 - Rules and actions by case: `membership` 75% to 100%, `disputes` 85–97% to 100%, `loans` 95–100% to 92–100%. Held out: `complaints` 92–96% to 96%, `transfers` 84–90% to 86–90%.
 - Differences of one or two points are within the variation between rounds.
+- Both runs were scored again after the scoring became stricter (P0-F). No total changed: the answers contained no broken action and no invented quote.
+- The discovery changes of the third review came after these runs and have not been tried with a real model.
 - It took three runs. In the first, the API rejected the answer format as too complex, so nothing was extracted. In the second (three rounds, prompt `extract-4`), rules and actions fell to 88%: the instruction that a role "is never a rule" made the model skip other conditions as well. The third (`extract-5`) is the one in the table.
 - Real cost of all runs and trials: 0.21 USD of a limit of 0.25. The report of the first run says 0.2455, because the benchmark counts a rejected call at its highest possible price.
 

@@ -8,7 +8,7 @@ import pytest
 import yaml
 
 from benchmarks import cases, score
-from benchmarks.__main__ import Budget, Meter, main
+from benchmarks.__main__ import Budget, Meter, main, prediction
 from benchmarks.cases import Case, Prediction
 from ontyvia.ai.llm import Capabilities, LLMError
 from ontyvia.ai.offline import OfflineProvider
@@ -168,6 +168,7 @@ def test_rules_are_judged_by_what_they_do(condition, right):
         d["rules"]["SomeName"] = d["rules"].pop("AmountWithinTransaction") | {
             "parameters": {"dispute": "object-ref<Dispute>"}, "condition": condition}
         d["actionTypes"]["OpenDispute"]["preconditions"] = [{"rule": "OpenedInTime"}, {"rule": "SomeName"}]
+        d["actionTypes"]["OpenDispute"]["parameters"]["dispute"] = {"type": "object-ref<Dispute>"}
 
     missed, invented = moved("rules and actions", edit)
     assert (missed, invented) == ((set(), set()) if right else (
@@ -353,5 +354,57 @@ def test_the_bundle_holds_all_inputs_and_answers(tmp_path):
     main(["bundle", str(tmp_path / "check.md")])
     text = (tmp_path / "check.md").read_text()
     for c in ALL.values():
-        for path in [*c.folder.glob("documents/*.md"), c.folder / "expected.yaml", c.folder / "key.yaml"]:
+        for path in [*c.folder.glob("documents/*.md"), c.folder / "expected.yaml", c.folder / "key.yaml", *c.baseline_files]:
             assert path.read_text().strip()[-200:] in text
+
+
+def test_an_action_that_cannot_work_earns_nothing():
+    def edit(d):
+        del d["actionTypes"]["OpenDispute"]["parameters"]["disputedAmount"]
+
+    x = result(DISPUTES, edit)["rules and actions"]
+    assert ("precondition", "OpenDispute", "AmountWithinTransaction") in x.missed
+    assert [c[:2] for c in x.invented] == [("invalid", "OpenDispute")]
+
+
+def test_a_changed_permission_or_enforcement_is_noticed():
+    def edit(d):
+        d["policies"]["ManagersCloseDisputes"]["condition"] = "false"
+        d["actionTypes"]["SubmitDispute"]["preconditions"][0]["enforcement"] = "executor"
+
+    x = result(DISPUTES, edit)["rules and actions"]
+    assert {c[:2] for c in x.missed} == {("permission", "CloseDispute"), ("precondition", "SubmitDispute")}
+    assert {c[:2] for c in x.invented} == {c[:2] for c in x.missed}
+
+
+def test_an_invented_quote_counts_even_beside_a_real_one():
+    p = answer(DISPUTES)
+    p.evidence.append(p.evidence[0] | {"source": "document", "excerpt": "Nobody ever wrote this."})
+    assert [c[2] for c in score.score(DISPUTES, p).areas["evidence"].invented] == ["Nobody ever wrote this."]
+
+
+def test_answers_and_reviews_belong_to_the_example_a_case_builds_on(monkeypatch):
+    case = Case(DISPUTES.folder)
+    before = case.fingerprint
+    saved = {"input": case.input_fingerprint, "base": case.base_fingerprint, "namespace": None, "evidence": [],
+             "remarks": [], "status": "completed", "trace": {}}
+    prediction(case, saved)
+    changed = Case(DISPUTES.folder)
+    changed.base_fingerprint = "other"
+    assert changed.fingerprint != before
+    with pytest.raises(SystemExit, match="has changed"):
+        prediction(changed, saved)
+
+
+def test_a_budget_must_be_a_real_limit():
+    for limit in (0, -1, float("nan"), float("inf")):
+        with pytest.raises(ValueError):
+            Budget(limit)
+    with pytest.raises(ValueError, match="price"):
+        Meter(OfflineProvider(), Budget(1))
+    budget = Budget(0.02)
+    budget.reserve(0.01)
+    budget.settle(0.01, 0.03)  # more than was announced
+    assert budget.stopped
+    with pytest.raises(LLMError):
+        budget.reserve(0.001)

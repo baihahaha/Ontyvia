@@ -246,7 +246,7 @@ const outcome = r => h('div', {}, h('p', {}, h('b', {}, short(r.action)), ' ', t
 async function proposalsView() {
   const list = await api('proposals'), detail = h('div');
   const open = async id => {
-    const p = await api('proposals/' + id), reasons = {}, weak = p.changes.filter(c => c.support !== 'supported' && c.kind), again = () => show('Proposals', {id});
+    const p = await api('proposals/' + id), reasons = {}, weak = p.changes.filter(c => (c.support !== 'supported' || (c.toConfirm || []).length) && c.kind), again = () => show('Proposals', {id});
     const name = c => `${c.namespace}${c.name ? '.' + c.name : ''}`, comment = h('input', {id: 'comment'});
     const send = decision => api(`proposals/${id}/review`, {decision, comment: comment.value, accepted: Object.fromEntries(Object.entries(reasons).map(([k, i]) => [k, i.value]))}).then(again);
     const mayReview = has('reviewer') && actor().id !== p.author;
@@ -257,7 +257,7 @@ async function proposalsView() {
       h('div', {class: 'row'}, p.status === 'validated' && has('modeler') ? act('Submit for review', () => api(`proposals/${id}/submit`, {}).then(again), 'primary') : null,
         p.status === 'approved' && mayReview ? act('Publish', () => api(`proposals/${id}/publish`, {}).then(again), 'primary') : null)),
       p.status === 'in-review' && mayReview ? h('div', {class: 'panel field'}, h('h2', {}, 'Your review'), weak.map(c => { const i = h('input', {id: 'w-' + c.name}); reasons[name(c)] = i;
-        return [h('label', {for: 'w-' + c.name}, `${c.name} is ${c.support}. Why is it acceptable?`), i]; }), h('label', {for: 'comment'}, 'Comment'), comment,
+        return [h('label', {for: 'w-' + c.name}, `${c.name} is ${c.support}. ${(c.toConfirm || []).join(' ')} Why is it acceptable?`), i]; }), h('label', {for: 'comment'}, 'Comment'), comment,
         h('div', {class: 'row'}, act('Approve', () => send('approve'), 'primary'), act('Request changes', () => send('request-changes')), act('Reject', () => send('reject')))) : null,
       ...p.changes.map(c => h('details', {class: 'panel', open: p.changes.length < 6}, h('summary', {}, tag(c.op === 'upsert' ? c.kind : c.op), ' ', h('b', {}, c.name || c.namespace), ' ', c.support ? tag(c.support) : ''), c.definition.description ? h('p', {}, c.definition.description) : null,
         h('pre', {}, JSON.stringify((({description, ...d}) => d)(c.definition), null, 2)), c.assumptions.length ? [h('h3', {}, 'Assumptions'), h('ul', {}, c.assumptions.map(a => h('li', {}, a)))] : null,

@@ -224,6 +224,9 @@ class _Validator:
             rule = self.ref(p.rule, ns, q, "preconditions", "rule")
             if rule and ok:
                 self._arguments(ns, q, d, p, rule)
+        for text in d.missing_checks:
+            self.add("missing_check", q, f"Cannot be invoked until this check is settled: {text}", "missingChecks",
+                     severity="warning")
         for e in d.effects:
             given = e.model_fields_set - {"properties"}
             if len(given) != 1:

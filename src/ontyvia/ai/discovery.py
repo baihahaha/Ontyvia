@@ -399,6 +399,10 @@ def top_down(gateway: Gateway, actor: str, document: Document, known: list[str],
             continue
         found = evidence(f"WhoMay{name}", quote)
         # A permission gives access, so the text itself must name every role.
+        if found and NEGATED.search(quote):
+            out.questions.append(f"{document.name}: who may perform {name}? The text limits it (\"{squash(quote)}\"), so no "
+                                 "permission is proposed.")
+            continue
         if not found or not all(set(words(r)) <= set(words(quote)) for r in roles):
             out.questions.append(f"{document.name}: who may perform {name}? The model answered "
                                  f"{', '.join(roles)}, but gave no passage that says so.")
@@ -407,6 +411,11 @@ def top_down(gateway: Gateway, actor: str, document: Document, known: list[str],
             "description": squash(quote), "subject": {"roles": roles}, "operation": "invoke",
             "resources": [name], "effect": "allow"}, found, "top-down", only=a.nobody_else))
     return out
+
+
+# A passage that denies something or names an exception must not turn into a permission.
+NEGATED = re.compile(r"\b(cannot|never|nobody|none|no|except|unless|prohibited|forbidden|barred|"
+                     r"(must|may|can|shall|should|will|do|does|is|are|be) ?(not|never))\b|n['’]t\b", re.I)
 
 
 def _role(text: str) -> str:
@@ -648,9 +657,11 @@ def converge(namespace: str, description: str, sets: list[Findings], catalog: Ca
         for c in conflicts:
             for quote, source, other in ((c.first_quote, c.second_source, c.second_quote),
                                          (c.second_quote, c.first_source, c.first_quote)):
-                if any(e.source_kind == "document" and e.source != source and (quote in e.excerpt or e.excerpt in quote)
-                       for e in f.evidence):
+                if any(e.source_kind == "document" and e.stance == "supports" and e.source != source
+                       and (quote in e.excerpt or e.excerpt in quote) for e in f.evidence):
                     f.assumptions.append(f"{source} contradicts this: \"{other}\"")
+                    f.evidence.append(Evidence(element=f.name, stance="contradicts", source_kind="document", source=source,
+                                               excerpt=other))
         changes.append(Change(namespace=namespace, kind=kind, name=f.name, definition=definition, assumptions=f.assumptions))
         evidence.extend(e.model_copy(update={"element": f"{namespace}.{f.name}"}) for e in f.evidence)
 
@@ -916,6 +927,8 @@ def _same_link(base: Finding, other: Finding, questions: list[str], flipped=Fals
             base.definition[side] = b
         elif b not in (a, "0..n"):
             questions.append(f"{base.name}: the documents disagree on how many there can be ({a} or {b}). Which is right?")
+            base.evidence += [e.model_copy(update={"stance": "contradicts", "field": side, "expects": b})
+                              for e in other.evidence]
 
 
 def _published_link(f: Finding, catalog: Catalog) -> tuple[str, bool] | None:
@@ -983,6 +996,9 @@ def _behavior(sets: list[Findings], alias: dict[str, str], questions: list[str])
                 questions.append(f"{f.name}: the documents define this rule differently. {new} is the version in "
                                  f"{s.source}. Which is right?")
                 renamed[f.name] = f.name = new
+                against = [[e.model_copy(update={"stance": "contradicts"}) for e in x.evidence if e.stance == "supports"]
+                           for x in (f, twin)]
+                twin.evidence, f.evidence = twin.evidence + against[0], f.evidence + against[1]
             rules[f.name] = f
         for a in s.of("actionType"):
             for p in a.definition["preconditions"]:
@@ -1009,9 +1025,11 @@ def _behavior(sets: list[Findings], alias: dict[str, str], questions: list[str])
             # The fuller description counts; the other one still is evidence.
             main, other = sorted((twin, f), key=lambda x: -len(x.definition["preconditions"]) - len(x.definition["effects"]))
             main.evidence += other.evidence
-            if {str(x) for x in other.definition["preconditions"]} - {str(x) for x in main.definition["preconditions"]}:
-                questions.append(f"{main.name}: the documents name different conditions for this action. Only those of the "
-                                 "fuller description are used. Is that right?")
+            more = [p for p in other.definition["preconditions"] if p not in main.definition["preconditions"]]
+            if more:
+                main.definition["preconditions"] += more
+                questions.append(f"{main.name}: the documents name different conditions for this action. All of them are "
+                                 "used. Is that right?")
             main.name = next((x.name for x in (main, other) if tuple(words(x.name)) == key), main.name)
             actions[key] = main
 
@@ -1272,14 +1290,15 @@ def _keep_valid(namespace, base: Namespace, changes, catalog: Catalog, questions
                 unwritten: dict[str, str]) -> tuple[list[Change], list[str]]:
     """Drop definitions that cannot be valid, and say which. Repeats because dropping one can invalidate another.
 
-    An action is not dropped because of a check that cannot be written or attached. It stays without that check, as an
-    assumption, which nobody can approve without giving a reason."""
+    An action is not dropped because of a check that cannot be written or attached. The check is listed as missing, so
+    a reviewer must give a reason, and nobody can invoke the action until the check is settled."""
     dropped, unwritten = [], dict(unwritten)
 
     def detach(action: Change, rule: str, reason: str):
-        action.definition = action.definition | {
-            "preconditions": [p for p in action.definition["preconditions"] if p["rule"] != rule]}
         text = f"{rule} ({unwritten[rule].rstrip('.')})" if unwritten.get(rule) else rule
+        action.definition = action.definition | {
+            "preconditions": [p for p in action.definition["preconditions"] if p["rule"] != rule],
+            "missingChecks": [*action.definition.get("missingChecks", []), text]}
         action.assumptions = [*action.assumptions, f"This check is missing: {text}. {reason}"]
         questions.append(f"{action.name} does not check {text}. {reason} How should it be enforced?")
 

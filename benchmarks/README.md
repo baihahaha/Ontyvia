@@ -9,7 +9,7 @@ uv run python -m benchmarks run --split all      # with the held-out cases
 uv run --all-extras --env-file .env python -m benchmarks run --split all --repeat 3 --model claude-haiku-5-5 --budget 0.25
 ```
 
-Only `--model` costs money. It needs `--budget`, and no call is made that could go over it.
+Only `--model` costs money. It needs `--budget`. Before each call the highest possible cost is set aside, assuming one token per byte, and no call is made that could go over the limit. The prices are written in the code, so for a hard guarantee also set a limit in the provider's account.
 
 Every run saves four files in `var/benchmarks`, which Git ignores:
 
@@ -44,13 +44,13 @@ An answer is split into small claims, such as "a Dispute has a status" or "that 
 |---|---|
 | Concepts | Objects, business keys, properties, types and lists of allowed values. Defining an existing concept again counts as invented. |
 | Relationships | Both ends and both cardinalities. It does not matter from which side a relationship is declared. |
-| Rules and actions | Rules are run on prepared situations and must give the right result in all of them, including "unknown". Their wording does not matter. Actions need the right objects, effects and preconditions. A clearly stated rule must be found (D33). If the text says that only one role may do something, a Policy must say so. |
+| Rules and actions | Rules are run on prepared situations and must give the right result in all of them, including "unknown". Their wording does not matter. Actions need the right objects, effects and preconditions. A clearly stated rule must be found (D33). If the text says that only one role may do something, a Policy must say so. An action or policy that cannot work earns nothing. |
 | Conflicts and questions | Contradictions flagged on the right element, and open points raised as questions |
-| Evidence | Whether the quoted passage or table really supports the definition |
+| Evidence | Whether the quoted passage or table really supports the definition. Each quote that no document contains is a mistake. |
 
 There is no overall score: a good value in one area must not hide a bad one in another.
 
-Not scored: descriptions, required flags, data classification, other parameters of actions, and mappings to tables. Names must match the key or one of its accepted alternatives, so a sensible name that nobody thought of counts as wrong. Read the list of mistakes before trusting a number. Whether a question was raised is recognized by keywords, which is approximate.
+Not scored: descriptions, required flags, data classification, outputs and other parameters of actions, mappings to tables, and whole actions carried out with different roles and approvals. A high score therefore does not mean that an ontology is ready for use. Names must match the key or one of its accepted alternatives, so a sensible name that nobody thought of counts as wrong. Read the list of mistakes before trusting a number. Whether a question was raised is recognized by keywords, which is approximate.
 
 ## Reviewing a result
 

@@ -264,6 +264,7 @@ An Action Type is the contract for a permitted business operation. Ontyvia defin
 | `parameters` | Typed inputs, including object references |
 | `output` | Typed result |
 | `preconditions` | Rules that must be satisfied, each with an enforcement point |
+| `missingChecks` | Conditions that are known but not written as a Rule yet. While one is listed, the Action can be published but not invoked. |
 | `effects` | Declared changes to objects and relationships |
 | `executionMode` | `synchronous` or `asynchronous` |
 | `failures` | Named business failures a caller may receive |

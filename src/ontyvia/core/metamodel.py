@@ -127,6 +127,8 @@ class ActionType(Element):
     parameters: dict[str, Parameter] = {}
     output: str | None = None
     preconditions: list[Precondition] = []
+    missing_checks: list[str] = Field([], description="Conditions that are known but not written as a Rule yet. "
+                                                      "Until they are settled, nobody can invoke the Action")
     effects: list[Effect] = []
     execution_mode: Literal["synchronous", "asynchronous"] = "synchronous"
     failures: list[str] = []

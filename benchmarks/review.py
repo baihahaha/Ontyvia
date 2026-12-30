@@ -35,6 +35,8 @@ def explain(claim: tuple, word: str) -> str:
     value = (", ".join(rest[0]) if rest and isinstance(rest[0], tuple) else " ".join(map(str, rest))).replace("+", "")
     if kind in ("object", "relationship", "rule", "action", "property"):
         return f"{name} is missing" if word == "missed" else f"{name} is not expected"
+    if kind == "invalid":
+        return f"{name} could not be published: {value}"
     if kind == "evidence":
         return "no evidence that fits" if word == "missed" else f"evidence that does not fit: “{value}”"
     if kind == "permission":
@@ -412,7 +414,7 @@ def bundle(cases: list[Case]) -> str:
         out += [block(f"Document {name}", text) for name, text in documents(c).items()]
         if (c.folder / "data.sql").exists():
             out.append(block("Tables", (c.folder / "data.sql").read_text(), "sql"))
-        out += [block(f"Existing ontology {p.name}", p.read_text(), "yaml") for p in sorted(c.folder.glob("ontology/*.yaml"))]
+        out += [block(f"Existing ontology {p.name}", p.read_text(), "yaml") for p in c.baseline_files]
         out += [block("Expected ontology", (c.folder / "expected.yaml").read_text(), "yaml"),
                 block("Aliases, situations, conflicts, questions and evidence", (c.folder / "key.yaml").read_text(), "yaml")]
     return "\n".join(out)

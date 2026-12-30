@@ -472,7 +472,15 @@ class Engine:
             rule = self.catalog.qualify(p.rule, self.catalog.namespace_of(action), "rule")
             values = [args[p.arguments.get(n, n)] for n in self.catalog.get("rule", rule).parameters]
             results.append(self._rule(ctx, rule, values) | {"enforcement": p.enforcement})
+        # Known but not written as a rule, so nobody can tell whether it holds.
+        results += [{"rule": action, "result": "indeterminate", "severity": "error", "enforcement": "missing",
+                     "message": f"This check is missing: {text}"} for text in self._action(action).missing_checks]
         return results
+
+    @staticmethod
+    def _sent(args: dict) -> dict:
+        """The resolved input as text: which objects and values a request really stands for."""
+        return {name: to_json(value) for name, value in args.items()}
 
     @staticmethod
     def _blocking(results):
@@ -516,7 +524,7 @@ class Engine:
                 "idempotencyKey": idempotency_key, "policies": decision.policies, "preconditions": results,
                 "warnings": self._warnings(ctx, actor), "createdAt": now(), "status": "executing",
                 "release": self.deployment.releases[self.catalog.namespace_of(action)],
-                "contract": self.contract(action),
+                "contract": self.contract(action), "sent": self._sent(args),
                 "enforce": [p.rule for p in definition.preconditions if p.enforcement == "executor"]}
         if self._blocking(results):
             body["status"] = "blocked"
@@ -539,9 +547,11 @@ class Engine:
         The executor recognizes the key, so that is safe, but only for the same request to the same system.
         """
         changed = body.get("contract") != self.contract(body["action"])
-        if not changed and (effect == "allow" or body.get("approval", {}).get("approved")):
+        moved = body.get("sent") != self._sent(args)
+        if not changed and not moved and (effect == "allow" or body.get("approval", {}).get("approved")):
             return self._execute(body, args, from_status="unknown")
         reason = ("the action, something it depends on, or the system behind it has changed" if changed
+                  else "it now stands for other objects than before" if moved
                   else "it now needs an approval that it never had")
         self.store.audit(body["actor"]["id"], "action.not-repeated", body["id"], reason=reason)
         return body | {"replayed": True, "message": f"The outcome is unknown, and the request was not sent again because "
@@ -648,6 +658,8 @@ class Engine:
                                "Send a new request.")
             ctx = Context(self)
             _, args = self._prepare(ctx, requester, body["action"], body["parameters"])
+            if body.get("sent") != self._sent(args):
+                raise Conflict("The request now stands for other objects than when it was made. Send a new request.")
             denied = self.policy.invoke(requester, body["action"], args, ctx.evaluator).effect == "deny"
             body["preconditions"] = self._preconditions(ctx, body["action"], args)
             blocked = denied or bool(self._blocking(body["preconditions"]))

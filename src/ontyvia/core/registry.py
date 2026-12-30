@@ -39,6 +39,8 @@ class Change(Model):
     new_name: str | None = None
     meaning_changed: bool = False
     assumptions: list[str] = []
+    settled: list[str] = []  # missing checks of an earlier version that this one no longer lists
+    to_confirm: list[str] = []  # what a reviewer must give a reason for, whatever the evidence says
     support: Literal["supported", "inferred", "conflicting", "unsupported"] | None = None
 
     @property
@@ -145,6 +147,10 @@ class Registry:
             if actor.id != p.author and (actor.type == "agent" or "modeler" not in actor.roles):
                 raise Forbidden("Only the author or a modeler can amend a proposal")
             replaced = {(c.element, c.kind) for c in changes}
+            before = {(c.element, c.kind): c for c in p.changes}
+            for c in changes:
+                if old := before.get((c.element, c.kind)):
+                    c.settled = [*old.settled, *old.definition.get("missingChecks", [])]
             p.changes = [c for c in p.changes if (c.element, c.kind) not in replaced] + changes
             p.status, p.reviews = "draft", [*p.reviews, {"by": actor.id, "decision": "amended", "at": now()}]
             for e in evidence:
@@ -207,7 +213,7 @@ class Registry:
 
     def review(self, actor: Actor, proposal_id: str, decision: Literal["approve", "reject", "request-changes"],
                comment: str = "", accepted: dict[str, str] | None = None) -> Proposal:
-        """`accepted` maps each element that is not supported to the reason for accepting it."""
+        """`accepted` gives a reason for each element that is not supported or has something to confirm."""
         with self.store.transaction():
             p = self.proposal(proposal_id)
             self._require_reviewer(actor, p)
@@ -215,12 +221,13 @@ class Registry:
                 raise Conflict(f"Proposal {p.id} is {p.status}, not in-review")
             if decision == "approve":
                 # Inferred namespace settings only repeat what the requester of a run asked for.
-                weak = [c.element for c in p.changes if c.support in ("unsupported", "conflicting")
+                weak = [c.element for c in p.changes if c.support in ("unsupported", "conflicting") or c.to_confirm
                         or c.support == "inferred" and c.op != "configure"]
                 missing = [e for e in weak if not (accepted or {}).get(e, "").strip()]
                 if missing:
-                    raise InvalidRequest("Give a reason for accepting definitions without support: "
-                                         + ", ".join(sorted(set(missing))))
+                    points = [f"{c.element}: {t}" for c in p.changes if c.element in missing for t in c.to_confirm]
+                    raise InvalidRequest("Give a reason for accepting definitions without support or with something to "
+                                         f"confirm: {', '.join(sorted(set(missing)))}. {' '.join(points)}".rstrip())
             p.status = {"approve": "approved", "reject": "rejected", "request-changes": "draft"}[decision]
             p.reviews.append({"by": actor.id, "decision": decision, "comment": comment,
                               "accepted": accepted or {}, "at": now()})
@@ -312,14 +319,36 @@ class Registry:
         rows = self.store.all("SELECT * FROM evidence WHERE proposal_id = ? ORDER BY element, rowid", p.id)
         return [e for e in rows if self._applies(e, changes.get(e["element"]))]
 
-    def _support(self, p: Proposal):
+    def _support(self, p: Proposal, current: dict[str, Namespace]):
         stances: dict[str, set] = {}
+        stated = set()  # elements that a person vouches for
         for e in self._current_evidence(p):
             stances.setdefault(e["element"], set()).add(e["stance"])
+            if e["source_kind"] == "statement":
+                stated.add(e["element"])
         for c in p.changes:
             found = stances.get(c.element, set())
             c.support = ("conflicting" if "contradicts" in found else "supported" if "supports" in found
                          else "inferred" if c.assumptions else "unsupported")
+            c.to_confirm = self._to_confirm(c, current, p.author_type == "agent" and c.element not in stated)
+
+    @staticmethod
+    def _to_confirm(c: Change, current: dict[str, Namespace], proposed_by_agent: bool) -> list[str]:
+        """Evidence for a definition says nothing about what is missing from it, or whether access should be given."""
+        if c.op != "upsert":
+            return []
+        out = []
+        if c.kind == "actionType":
+            published = current[c.namespace].action_types.get(c.name) if c.namespace in current else None
+            missing = c.definition.get("missingChecks") or []
+            missing = missing if isinstance(missing, list) else []
+            c.settled = [m for m in dict.fromkeys([*c.settled, *(published.missing_checks if published else [])])
+                         if m not in missing]
+            out += [f"This check is missing: {m}" for m in missing]
+            out += [f"This check is no longer listed as missing: {m}" for m in c.settled]
+        if c.kind == "policy" and proposed_by_agent and c.definition.get("effect") == "allow":
+            out.append("This gives access. Does the text really allow it?")
+        return out
 
     def _apply(self, p: Proposal, current: dict[str, Namespace]) -> tuple[dict[str, Namespace], list[Issue]]:
         updated: dict[str, Namespace] = {}
@@ -372,7 +401,7 @@ class Registry:
             return p
         with self.store.transaction():
             current = self.latest()
-            self._support(p)
+            self._support(p, current)
             updated, p.issues = self._apply(p, current)
             combined = current | updated
             p.issues += validate(list(combined.values()), only=set(updated))

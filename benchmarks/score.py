@@ -16,6 +16,7 @@ from ontyvia.ai.discovery import expand
 from ontyvia.ai.vectors import words
 from ontyvia.core.catalog import Catalog
 from ontyvia.core.expr import UNKNOWN, Evaluator, ExprError, Items
+from ontyvia.core.validation import validate
 from ontyvia.runtime.engine import verdict
 
 AREAS = ("concepts", "relationships", "rules and actions", "conflicts and questions", "evidence")
@@ -175,8 +176,17 @@ def relationship_claims(n: Names, catalog: Catalog) -> set[tuple]:
     return out
 
 
-def behavior_claims(n: Names, catalog: Catalog, rules: dict[str, str], harmless=()) -> set[tuple]:
-    """`rules` says which rule of this catalog behaves like which expected one."""
+def invalid(n: Names, catalog: Catalog) -> dict[str, str]:
+    """Actions and policies that cannot work, with the first problem of each. Everything else is judged part by part."""
+    out, behavior = {}, {*catalog.elements["actionType"], *catalog.elements["policy"]}
+    for i in validate(list(catalog.namespaces.values()), only={n.ns}):
+        if i.severity == "error" and i.field != "description" and i.element in behavior:
+            out.setdefault(i.element.removeprefix(n.ns + "."), i.message)
+    return out
+
+
+def behavior_claims(n: Names, catalog: Catalog, rules: dict[str, str], harmless=(), broken=()) -> set[tuple]:
+    """`rules` says which rule of this catalog behaves like which expected one. A broken action or policy earns nothing."""
     out, gold = set(), n.own(n.gold, "actionType")
     for name in n.own(catalog, "rule"):
         if name not in harmless:
@@ -185,6 +195,8 @@ def behavior_claims(n: Names, catalog: Catalog, rules: dict[str, str], harmless=
         label = name if catalog is n.gold else n.actions.get(name)
         if not label:
             out.add(("action", f"+{name}"))
+            continue
+        if name in broken:
             continue
         out.add(("action", label))
         inputs = {n.label(catalog, m.group(1)) for p in a.parameters.values()
@@ -198,14 +210,17 @@ def behavior_claims(n: Names, catalog: Catalog, rules: dict[str, str], harmless=
                     out.add(("effect", label, change, n.label(catalog, target)))
         for p in a.preconditions:
             if p.rule in rules:  # a rule that is itself wrong is counted already
-                out.add(("precondition", label, rules[p.rule]))
-    for policy in n.own(catalog, "policy").values():
-        if (policy.operation, policy.effect) != ("invoke", "allow"):
+                left = ["left to the executing system"] if p.enforcement == "executor" else []
+                out.add(("precondition", label, rules[p.rule], *left))
+    for name, policy in n.own(catalog, "policy").items():
+        if policy.operation != "invoke" or name in broken:
             continue
+        # A permission with a condition, and a policy that restricts, say something else than a plain permission.
+        extra = [x for x in (policy.effect != "allow" and policy.effect, policy.condition and "under a condition") if x]
         for resource in policy.resources:  # nothing is allowed without a policy, so "allow" means "only"
             name = resource.rpartition(".")[2]
             if label := name if catalog is n.gold else n.actions.get(name):
-                out |= {("permission", label, " ".join(plain(role))) for role in policy.subject.roles}
+                out |= {("permission", label, " ".join(plain(role)), *extra) for role in policy.subject.roles}
     return out
 
 
@@ -370,7 +385,8 @@ def _element(n: Names, name: str) -> tuple[str | None, bool]:
 def _conflicts(n: Names, evidence: list[dict]) -> set[tuple]:
     out = set()
     for e in evidence:
-        if e["stance"] != "contradicts" or not e["current"]:
+        # Two documents that contradict each other as a whole, not in one field, are scored by the question about them.
+        if e["stance"] != "contradicts" or not e["current"] or not e["field"]:
             continue
         name = e["element"].removeprefix(n.ns + ".")
         label, flipped = _element(n, name)
@@ -396,6 +412,12 @@ def _evidence(n: Names, p: Prediction, rules: dict[str, str]) -> Area:
         (area.right if any(map(fits, given)) else area.missed).append(("evidence", name))
         if given and not any(map(fits, given)):
             area.invented.append(("evidence", name, given[0]["excerpt"][:120]))
+    # One good passage does not excuse another that no document contains.
+    texts = [flat(t) for t in n.case.texts.values()]
+    for e in p.evidence:
+        if e.get("source_kind", "document") == "document" and not e["source"].startswith(f"{SOURCE}.") and e["excerpt"] and (
+                not any(flat(e["excerpt"]) in t for t in texts)):
+            area.invented.append(("evidence", e["element"].removeprefix(n.ns + "."), e["excerpt"][:120]))
     return area
 
 
@@ -443,8 +465,11 @@ def score(case: Case, p: Prediction) -> Score:
         return _compare(claims(n, n.gold, *(a[0] for a in args)), claims(n, n.pred, *(a[1] for a in args)),
                         before[name], optional)
 
+    broken = invalid(n, n.pred)
     out = {"concepts": area("concepts", concept_claims), "relationships": area("relationships", relationship_claims),
-           "rules and actions": area("rules and actions", behavior_claims, (gold_rules, matched), ((), harmless))}
+           "rules and actions": area("rules and actions", behavior_claims, (gold_rules, matched), ((), harmless),
+                                     ((), broken))}
+    out["rules and actions"].invented += [("invalid", name, message) for name, message in broken.items()]
     conflicts = _compare({("conflict", c) for c in case.key.get("conflicts") or []}, _conflicts(n, p.evidence), set(), set())
     for q in case.key.get("questions") or []:
         asked = any(all(flat(str(m)) in flat(remark) for m in mentions)

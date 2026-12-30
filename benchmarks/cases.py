@@ -48,7 +48,8 @@ class Case:
     @cached_property
     def fingerprint(self) -> str:
         """Changes with any input or expected answer, so a review covers exactly what was reviewed."""
-        return self._digest(p for p in self.folder.rglob("*") if p.suffix in (".yaml", ".md", ".sql"))
+        own = self._digest(p for p in self.folder.rglob("*") if p.suffix in (".yaml", ".md", ".sql"))
+        return hashlib.sha256((own + self.base_fingerprint).encode()).hexdigest() if self.base_fingerprint else own
 
     @cached_property
     def input_fingerprint(self) -> str:
@@ -56,10 +57,23 @@ class Case:
         return self._digest(p for p in self.folder.rglob("*") if p.suffix in (".yaml", ".md", ".sql")
                             and p.name not in ("key.yaml", "expected.yaml"))
 
-    def _digest(self, paths) -> str:
+    @cached_property
+    def base_fingerprint(self) -> str:
+        """The example a case builds on: its ontology, mappings, people and data. Empty for a case that stands alone."""
+        if "base" not in self.info:
+            return ""
+        base = ROOT / self.info["base"]
+        return self._digest((p for p in base.rglob("*") if p.suffix in (".yaml", ".py", ".sql", ".csv")
+                             and "documents" not in p.parts), base)
+
+    @cached_property
+    def texts(self) -> dict[str, str]:
+        return {p.name: p.read_text() for p in sorted(self.folder.glob("documents/*.md"))}
+
+    def _digest(self, paths, root: Path | None = None) -> str:
         digest = hashlib.sha256()
         for path in sorted(paths):
-            digest.update(path.relative_to(self.folder).as_posix().encode() + b"\0" + path.read_bytes() + b"\0")
+            digest.update(path.relative_to(root or self.folder).as_posix().encode() + b"\0" + path.read_bytes() + b"\0")
         return digest.hexdigest()
 
     @property
@@ -68,13 +82,14 @@ class Case:
         known = (yaml.safe_load(REVIEWS.read_text()) or {}).get(self.name)
         return "draft" if not known else "reviewed" if known["fingerprint"] == self.fingerprint else "changed"
 
-    def _namespaces(self, folder: Path) -> list[Namespace]:
-        return [Namespace.model_validate(yaml.safe_load(p.read_text())) for p in sorted(folder.glob("*.yaml"))]
+    @property
+    def baseline_files(self) -> list[Path]:
+        return sorted(((ROOT / self.info["base"] if "base" in self.info else self.folder) / "ontology").glob("*.yaml"))
 
     @cached_property
     def baseline(self) -> list[Namespace]:
         """What is already published before the run."""
-        return self._namespaces((ROOT / self.info["base"] if "base" in self.info else self.folder) / "ontology")
+        return [Namespace.model_validate(yaml.safe_load(p.read_text())) for p in self.baseline_files]
 
     @cached_property
     def expected(self) -> Catalog:

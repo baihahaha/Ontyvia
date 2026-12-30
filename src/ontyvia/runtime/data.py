@@ -319,8 +319,8 @@ class ReadSession:
             if not f or name in shared or p.many or p.type not in PUSHABLE or p.derived:
                 return None
             column = provider.asset(m.asset).column(f.column)
-            textual = bool(re.search("CHAR|TEXT|STRING", column.type)) if column else True
-            if textual != (p.type in ("string", "enum")) or (ordering and f.values):
+            textual = column.is_text if column else True
+            if textual != (p.type in ("string", "enum")) or (ordering and (f.values or textual and not provider.exact_text)):
                 return None
             return f
 
@@ -330,7 +330,7 @@ class ReadSession:
 
         conditions, complete, coded = self._constant(m), True, []
         for name, op, value in where:
-            f = pushable(name)
+            f = pushable(name, ordering=op in ("lt", "le", "gt", "ge"))
             values = value if op == "in" else [value]
             if not f or op in ("ne", "contains") or any(v is None for v in values) or (
                     f.values and op not in ("eq", "in")):

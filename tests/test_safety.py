@@ -11,9 +11,10 @@ import yaml
 from ontyvia.ai.agent import OntologyEngineer, RunRequest
 from ontyvia.ai.llm import Capabilities, Gateway, Result, Step, ToolCall
 from ontyvia.ai.offline import OfflineProvider
-from ontyvia.core.registry import Change
+from ontyvia.core.registry import Change, Evidence
 from ontyvia.errors import Conflict, InvalidRequest, SourceUnavailable
 from ontyvia.grounding.deployment import ExecutionResult, load_deployment
+from ontyvia.grounding.providers import Condition, DuckDbProvider, SqliteProvider
 from ontyvia.runtime.data import Ref
 
 PERSON, CUSTOMER = "banking.shared.IndividualCustomer", "banking.shared.Customer"
@@ -645,3 +646,130 @@ def test_no_action_takes_an_object_whose_type_is_not_certain(bank, monkeypatch):
     assert shown["type"] == PERSON and shown["warnings"]
     named = CASE | {"customer": f"{PERSON}:C-1001"}  # and so does naming the exact type
     assert bank.engine.check(olivia, CREATE, named)["executable"]
+
+
+# ---------------------------------------------------------------- what evidence does not settle (review of 2026-12-30)
+
+def approve(ws, p, **accepted):
+    return ws.registry.review(ws.actor("rafael"), p.id, "approve", "ok",
+                              {f"banking.risk.{k}": v for k, v in accepted.items()})
+
+
+def proposed(ws, *changes, evidence=()):
+    """A supported proposal of the agent, in review."""
+    quoted = [Evidence(element=c.element, source_kind="document", source="a.md", excerpt="A quote.") for c in changes]
+    p = ws.registry.propose(ws.actor("risk-agent"), "t", list(changes), [*quoted, *evidence])
+    assert {c.support for c in p.changes} <= {"supported", "conflicting"}
+    return ws.registry.submit(ws.actor("mona"), p.id)
+
+
+def risk_case(ws, **extra):
+    d = ws.registry.release("banking.risk")[0].action_types["CreateRiskCase"].dump()
+    return Change(namespace="banking.risk", kind="actionType", name="CreateRiskCase", definition=d | extra)
+
+
+def test_an_action_with_a_missing_check_needs_a_reason_and_cannot_be_invoked(bank, monkeypatch):
+    p = proposed(bank, risk_case(bank, missingChecks=["The manager was informed"]))
+    with pytest.raises(InvalidRequest, match="The manager was informed"):
+        approve(bank, p)
+    approve(bank, p, CreateRiskCase="The rule follows")
+    bank.registry.publish(bank.actor("rafael"), p.id)
+    executor = use_executor(bank, monkeypatch, Recorder())
+    assert not bank.engine.check(bank.actor("olivia"), CREATE, CASE)["executable"]
+    r = bank.engine.invoke(bank.actor("olivia"), CREATE, CASE, "k")
+    assert r["status"] == "blocked" and executor.requests == []
+    assert any("The manager was informed" in x.get("message", "") for x in r["preconditions"])
+
+    # Taking the check away again is a decision too, also for a person.
+    clean = bank.registry.propose(bank.actor("mona"), "t", [risk_case(bank, missingChecks=[])])
+    bank.registry.submit(bank.actor("mona"), clean.id)
+    with pytest.raises(InvalidRequest, match="no longer listed"):
+        approve(bank, clean)
+    approve(bank, clean, CreateRiskCase="It is not required")
+    bank.registry.publish(bank.actor("rafael"), clean.id)
+    assert bank.engine.invoke(bank.actor("olivia"), CREATE, CASE, "k")["status"] == "succeeded"
+
+
+def test_an_approval_does_not_start_an_action_that_lost_a_check(bank, monkeypatch):
+    r = bank.engine.invoke(bank.actor("risk-agent"), CREATE, CASE, "k")
+    executor = use_executor(bank, monkeypatch, Recorder())
+    p = proposed(bank, risk_case(bank, missingChecks=["The manager was informed"]))
+    approve(bank, p, CreateRiskCase="The rule follows")
+    bank.registry.publish(bank.actor("rafael"), p.id)
+    assert bank.engine.decide(bank.actor("marcus"), r["id"], True)["status"] == "blocked" and executor.requests == []
+
+
+def test_dropping_a_missing_check_within_a_proposal_needs_a_reason(bank):
+    p = bank.registry.propose(bank.actor("risk-agent"), "t", [risk_case(bank, missingChecks=["The manager was informed"])])
+    for _ in range(2):  # a second change does not hide the first
+        bank.registry.amend(bank.actor("mona"), p.id, [risk_case(bank, description="New text")])
+    bank.registry.submit(bank.actor("mona"), p.id)
+    with pytest.raises(InvalidRequest, match="no longer listed"):
+        approve(bank, p)
+
+
+def test_contradicting_documents_need_a_reason(bank):
+    rule = Change(namespace="banking.risk", kind="rule", name="TermAllowed", definition={
+        "description": "d", "message": "m", "parameters": {"months": "integer"}, "condition": "months <= 84"})
+    p = proposed(bank, rule, evidence=[Evidence(element=rule.element, stance="contradicts", source_kind="document",
+                                                source="guide.md", excerpt="The longest term is 72 months.")])
+    with pytest.raises(InvalidRequest, match="TermAllowed"):
+        approve(bank, p)
+    assert approve(bank, p, TermAllowed="The policy counts").status == "approved"
+
+
+def test_a_permission_proposed_by_an_agent_needs_a_reason(bank):
+    p = proposed(bank, Change(namespace="banking.risk", kind="policy", name="WhoMayCreate", definition={
+        "description": "d", "subject": {"roles": ["clerk"]}, "operation": "invoke", "resources": ["CreateRiskCase"],
+        "effect": "allow"}))
+    with pytest.raises(InvalidRequest, match="gives access"):
+        approve(bank, p)
+    assert approve(bank, p, WhoMayCreate="Agreed with the owner").status == "approved"
+
+
+def test_an_unknown_outcome_is_not_repeated_for_another_object(bank, monkeypatch):
+    lose_answer(bank, monkeypatch)
+    sql(bank, "core_banking.db", "UPDATE customers SET cust_kind='O' WHERE 'C-'||cust_no='C-1001'")
+    assert_not_repeated(bank, monkeypatch)
+
+
+def test_an_approval_does_not_carry_over_to_another_object(bank, monkeypatch):
+    r = bank.engine.invoke(bank.actor("risk-agent"), CREATE, CASE, "k")
+    executor = use_executor(bank, monkeypatch, Recorder())
+    sql(bank, "core_banking.db", "UPDATE customers SET cust_kind='O' WHERE 'C-'||cust_no='C-1001'")
+    out = bank.engine.decide(bank.actor("marcus"), r["id"], True)
+    assert out["status"] == "blocked" and "other objects" in out["message"] and executor.requests == []
+
+
+@pytest.mark.parametrize("exact", [True, False])
+def test_text_is_compared_and_sorted_the_same_way_whatever_the_source_does(bank, monkeypatch, exact):
+    db = sqlite3.connect(bank.data_dir / "core_banking.db")
+    create = db.execute("SELECT sql FROM sqlite_master WHERE name='accounts'").fetchone()[0]
+    db.execute(create.replace("accounts", "copy", 1).replace("currency TEXT", "currency TEXT COLLATE NOCASE"))
+    db.execute("INSERT INTO copy SELECT * FROM accounts")
+    db.execute("DROP TABLE accounts")
+    db.execute("ALTER TABLE copy RENAME TO accounts")
+    db.execute("UPDATE accounts SET currency='a'")
+    db.execute("UPDATE accounts SET currency='B' WHERE rowid=1")
+    db.commit()
+    db.close()
+    if not exact:  # a source that cannot be told how to compare
+        monkeypatch.setattr(SqliteProvider, "exact_text", False)
+        monkeypatch.setattr(SqliteProvider, "exact", "{}")
+
+    def currencies(**query):
+        return [o["properties"]["currency"] for o in bank.engine.query(bank.actor("olivia"), ACCOUNT, **query)["objects"]]
+
+    assert currencies(where=[{"property": "currency", "op": "lt", "value": "a"}]) == ["B"]
+    assert currencies(order_by=[{"property": "currency"}], limit=2) == ["B", "a"]
+    assert currencies(order_by=[{"property": "currency", "descending": True}])[-1] == "B"
+
+
+def test_duckdb_compares_text_by_character_code(tmp_path):
+    with duckdb.connect(str(tmp_path / "x.duckdb")) as db:
+        db.execute("CREATE TABLE t (a VARCHAR COLLATE NOCASE)")
+        db.execute("INSERT INTO t VALUES ('a'), ('B'), ('b')")
+    p = DuckDbProvider(tmp_path / "x.duckdb")
+    assert [r["a"] for r in p.fetch("t", ["a"], order_by=[("a", False)])] == ["B", "a", "b"]
+    for op, value, found in (("lt", "a", ["B"]), ("eq", "b", ["b"]), ("in", ["b"], ["b"]), ("not-in", ["b"], ["B", "a"])):
+        assert [r["a"] for r in p.fetch("t", ["a"], [Condition("a", op, value)], [("a", False)])] == found

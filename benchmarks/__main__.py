@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import subprocess
 import sys
 import tempfile
@@ -28,12 +29,15 @@ from ontyvia.core.metamodel import Namespace
 # USD per million tokens (input, output), checked on 2026-12-29. Haiku costs five times as much above 100,000 tokens.
 PRICES = {"claude-haiku-5-5": (0.10, 0.50), "claude-sonnet-5-6": (2.00, 10.00), "claude-opus-5-6": (4.00, 20.00)}
 MAX_OUTPUT = 16_000  # what the adapter allows per call
+OVERHEAD = 5_000  # tokens that a provider may add to a call by itself, for example for tools and answer formats
 
 
 class Budget:
     """Shared by all cases of a run. Money for a call is set aside before the call is made."""
 
     def __init__(self, limit: float | None = None):
+        if limit is not None and not (math.isfinite(limit) and limit > 0):
+            raise ValueError("A budget is a positive amount")
         self.limit, self.spent, self.reserved, self.stopped = limit, 0.0, 0.0, False
         self.lock = threading.Lock()
 
@@ -48,6 +52,8 @@ class Budget:
         with self.lock:
             self.reserved -= reserved
             self.spent += usd
+            if self.limit is not None and self.spent > self.limit:  # the provider counted more than was possible
+                self.stopped = True
 
 
 class Meter(LLMProvider):
@@ -55,6 +61,8 @@ class Meter(LLMProvider):
 
     def __init__(self, provider: LLMProvider, budget: Budget):
         self.provider, self.model, self.capabilities, self.budget = provider, provider.model, provider.capabilities, budget
+        if budget.limit is not None and provider.model not in PRICES:
+            raise ValueError(f"The price of {provider.model} is not known, so its cost cannot be limited")
         self.price = PRICES.get(provider.model, (0, 0))
         self.spent, self.calls, self.input, self.output = 0.0, 0, 0, 0
         self.extractions: list[dict] = []
@@ -64,7 +72,8 @@ class Meter(LLMProvider):
         return factor * (tokens_in * self.price[0] + tokens_out * self.price[1]) / 1e6
 
     def _call(self, method, *args):
-        size = len(json.dumps([str(a) if not isinstance(a, str) else a for a in args])) // 2  # more than it can be
+        # A token is at least one byte, so this is more than the input can be.
+        size = len(json.dumps([str(a) if not isinstance(a, str) else a for a in args])) + OVERHEAD
         reserved = self._cost(size, MAX_OUTPUT)
         self.budget.reserve(reserved)
         cost = reserved  # a call that failed may have been charged
@@ -95,14 +104,16 @@ def answer(case: Case, provider: LLMProvider, budget: Budget) -> dict:
     with tempfile.TemporaryDirectory() as folder:
         p = case.run(meter, Path(folder))
     own = p.catalog.namespaces.get(case.namespace)
-    return {"input": case.input_fingerprint, "status": p.status, "namespace": own.dump() if own else None,
+    return {"input": case.input_fingerprint, "base": case.base_fingerprint, "status": p.status,
+            "namespace": own.dump() if own else None,
             "evidence": p.evidence, "remarks": p.remarks, "trace": p.trace | {"extractions": meter.extractions},
             "calls": meter.calls, "inputTokens": meter.input, "outputTokens": meter.output, "usd": round(meter.spent, 6),
             "seconds": round(time.monotonic() - started, 1)}
 
 
 def prediction(case: Case, saved: dict) -> Prediction:
-    if saved["input"] != case.input_fingerprint:
+    # Answers from before 2026-12-30 do not say which base they were given for.
+    if saved["input"] != case.input_fingerprint or saved.get("base", case.base_fingerprint) != case.base_fingerprint:
         raise SystemExit(f"The input of {case.name} has changed since these answers were given. Run the case again.")
     spaces = [n for n in case.baseline if n.namespace != case.namespace]
     if saved["namespace"]:
@@ -233,6 +244,8 @@ def main(argv=None):
         return
     if args.model and (args.model not in PRICES or args.budget is None):
         parser.error(f"--model needs --budget, and one of: {', '.join(PRICES)}")
+    if args.budget is not None and not (math.isfinite(args.budget) and args.budget > 0):
+        parser.error("--budget must be a positive amount")
     cases = load(args.split, args.case)
     if not cases or args.repeat < 1:
         parser.error("There is nothing to run")

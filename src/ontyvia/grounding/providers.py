@@ -34,6 +34,10 @@ class Column:
     nullable: bool = True
     primary_key: bool = False
 
+    @property
+    def is_text(self) -> bool:
+        return bool(re.search("CHAR|TEXT|STRING", self.type))
+
 
 @dataclass
 class Asset:
@@ -56,6 +60,8 @@ class MetadataProvider(ABC):
 
 
 class DataAccessProvider(ABC):
+    exact_text = False  # whether text is compared and sorted by character code, as Ontyvia does, whatever the column says
+
     @abstractmethod
     def fetch(self, asset: str, columns: list[str], where: list[Condition] = (), order_by: list[tuple[str, bool]] = (),
               limit: int | None = None, offset: int = 0) -> list[dict]:
@@ -66,6 +72,8 @@ class SqlProvider(MetadataProvider, DataAccessProvider):
     """Shared SQL generation. Identifiers are checked against the catalog, values are always bound."""
 
     batch = 500
+    exact_text = True
+    exact = "{} COLLATE BINARY"  # how to compare a text column by character code
 
     def __init__(self, path: str | Path):
         self.path = str(path)
@@ -97,6 +105,11 @@ class SqlProvider(MetadataProvider, DataAccessProvider):
             raise InvalidRequest(f"{asset} has no column {name!r}")
         return f'"{name}"'
 
+    def _compared(self, asset, name):
+        """A column as used in conditions and sorting."""
+        column = self._column(asset, name)
+        return self.exact.format(column) if self.asset(asset).column(name).is_text else column
+
     def bind(self, value):
         return value
 
@@ -117,7 +130,7 @@ class SqlProvider(MetadataProvider, DataAccessProvider):
         self.asset(asset)
         clauses, args = [], []
         for c in where:
-            column = self._column(asset, c.column)
+            column = self._compared(asset, c.column)
             if c.op == "in":
                 if not c.value:
                     return []
@@ -134,7 +147,7 @@ class SqlProvider(MetadataProvider, DataAccessProvider):
             sql += " WHERE " + " AND ".join(clauses)
         if order_by:
             sql += " ORDER BY " + ", ".join(
-                f"{self._column(asset, c)} {'DESC' if desc else 'ASC'} NULLS LAST" for c, desc in order_by)
+                f"{self._compared(asset, c)} {'DESC' if desc else 'ASC'} NULLS LAST" for c, desc in order_by)
         if limit is not None:
             sql += f" LIMIT {int(limit)} OFFSET {int(offset)}"
         return self.query(sql, args)
@@ -187,6 +200,8 @@ class SqliteProvider(SqlProvider):
 
 
 class DuckDbProvider(SqlProvider):
+    exact = "({} COLLATE C)"
+
     def query(self, sql, args):
         import duckdb
 
