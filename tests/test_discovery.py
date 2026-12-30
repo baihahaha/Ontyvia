@@ -2,7 +2,7 @@
 
 import pytest
 
-from ontyvia.ai.discovery import Document, Finding, Findings, contradictions, converge, top_down
+from ontyvia.ai.discovery import Document, Finding, Findings, contradictions, converge, describe_behavior, top_down
 from ontyvia.ai.llm import Gateway, Result
 from ontyvia.ai.offline import OfflineProvider
 from ontyvia.ai.vectors import HashingEmbedder
@@ -244,6 +244,109 @@ class Comparer(OfflineProvider):
     def structured(self, task, instructions, content, schema):
         assert task == "compare-documents"
         return Result({"contradictions": [self.answer]}, "m")
+
+
+# ---------------------------------------------------------------- who may act, and checks that cannot be written
+
+def permission(source, name, *roles, only=False):
+    return Finding("policy", f"WhoMay{name}", {"description": name, "subject": {"roles": list(roles)}, "operation": "invoke",
+                                               "resources": [name], "effect": "allow"},
+                   [evidence(source, f"{name} by {roles}")], "top-down", only=only)
+
+
+PAID = "order.status == 'paid'"
+WITH_RULES = SHOP.model_copy(deep=True, update={
+    "rules": Namespace.model_validate({"namespace": NS, "rules": {"OrderIsPaid": {
+        "description": "Only paid orders can be sent.", "parameters": {"order": "object-ref<Order>"}, "condition": PAID,
+        "message": "Not paid."}}}).rules,
+    "action_types": Namespace.model_validate({"namespace": NS, "actionTypes": {"SendOrder": {
+        "description": "Sends an order.", "parameters": {"order": {"type": "object-ref<Order>"}},
+        "preconditions": [{"rule": "OrderIsPaid"}]}}}).action_types,
+    "policies": Namespace.model_validate({"namespace": NS, "policies": {"Senders": {
+        "description": "Clerks send.", "subject": {"roles": ["clerk"]}, "operation": "invoke", "resources": ["SendOrder"],
+        "effect": "allow"}}}).policies})
+
+
+def extracted(tmp_path, text, **found):
+    class Model(OfflineProvider):
+        def structured(self, *_):
+            return Result(found, "scripted")
+
+    return top_down(Gateway(Model(), Store(tmp_path / "x.db")), "a", Document("a.md", "A", text), [])
+
+
+def test_a_permission_needs_a_passage_that_names_the_role(tmp_path):
+    text = "Only disputes managers can close a dispute."
+    said = {"name": "CloseDispute", "description": "d", "nobodyElse": True, "quote": text, "performerQuote": text}
+    good, = extracted(tmp_path, text, actions=[said | {"performedBy": ["Disputes managers"]}]).of("policy")
+    assert good.definition["subject"] == {"roles": ["disputes-manager"]} and good.only
+    for wrong in ({"performedBy": ["cashier"]}, {"performedBy": ["disputes manager"], "performerQuote": "A manager may do anything."}):
+        found = extracted(tmp_path, text, actions=[said | wrong])
+        assert not found.of("policy") and "who may perform CloseDispute?" in found.questions[0]
+
+
+def test_a_permission_follows_the_name_of_its_action():
+    d = draft([obj("a.md", "Dispute", "disputeId", synonyms=["Chargeback"]),
+               action("a.md", "CloseDispute", dispute="object-ref<Dispute>")],
+              [obj("b.md", "Chargeback"), permission("b.md", "CloseChargeback", "manager")])
+    policy = definitions(d, "policy")["WhoMayCloseDispute"]
+    assert policy["resources"] == ["CloseDispute"] and policy["subject"] == {"roles": ["manager"]}
+
+
+def test_only_one_role_means_that_others_get_no_access():
+    base = [obj("a.md", "Order", "orderId"), action("a.md", "CloseOrder", order="object-ref<Order>")]
+    d = draft([*base, permission("a.md", "CloseOrder", "manager", only=True)], [permission("b.md", "CloseOrder", "clerk")])
+    assert definitions(d, "policy")["WhoMayCloseOrder"]["subject"] == {"roles": ["manager"]}
+    assert any("only manager" in q and "clerk" in q for q in d.questions)
+    d = draft([*base, permission("a.md", "CloseOrder", "manager", only=True)],
+              [permission("b.md", "CloseOrder", "clerk", only=True)])
+    assert not definitions(d, "policy") and any("Nobody may until" in q for q in d.questions)
+
+
+@pytest.mark.parametrize("extra", [[], [rule("a.md", "Complete", "order.nothing > 1", order="object-ref<Order>")],
+                                   [rule("a.md", "Complete", "limit > 1", limit="integer")]])
+def test_an_action_survives_a_check_that_cannot_be_used_but_says_so(extra):
+    d = draft([obj("a.md", "Order", "orderId"), *extra,
+               rule("a.md", "Known", "order.orderId != ''", order="object-ref<Order>"),
+               action("a.md", "CloseOrder", ["Complete", "Known"], order="object-ref<Order>")])
+    change = next(c for c in d.changes if c.name == "CloseOrder")
+    assert [p["rule"] for p in change.definition["preconditions"]] == ["Known"]
+    assert any("check is missing: Complete" in a for a in change.assumptions)
+    assert any("CloseOrder does not check Complete" in q for q in d.questions)
+
+
+def test_a_rule_without_a_condition_is_explained_on_the_action(tmp_path):
+    text = "An order is closed once it is complete."
+    found = extracted(tmp_path, text, objects=[{"name": "Order", "identity": ["orderId"], "quote": text}],
+                      rules=[{"name": "Complete", "description": "The order must be complete."}],
+                      actions=[{"name": "CloseOrder", "description": "d", "preconditions": ["Complete"], "quote": text}])
+    d = converge(NS, "Sales", [found], Catalog([]), HashingEmbedder())
+    change = next(c for c in d.changes if c.name == "CloseOrder")
+    assert any("Complete (The order must be complete)" in a for a in change.assumptions)
+
+
+def test_a_published_rule_is_used_under_its_own_name():
+    d = draft([rule("a.md", "MustBePaid", 'o.status == "paid"', o="object-ref<Order>"),
+               action("a.md", "ArchiveOrder", ["MustBePaid"], o="object-ref<Order>")], published=[WITH_RULES])
+    assert not definitions(d, "rule") and d.reused["MustBePaid"] == f"{NS}.OrderIsPaid"
+    assert definitions(d, "actionType")["ArchiveOrder"]["preconditions"] == [{"rule": "OrderIsPaid", "arguments": {"order": "o"}}]
+
+
+def test_published_rules_actions_and_permissions_are_never_replaced():
+    d = draft([rule("a.md", "OrderIsPaid", "order.status == 'open'", order="object-ref<Order>"),
+               rule("a.md", "HasId", "order.orderId != ''", order="object-ref<Order>"),
+               action("a.md", "SendOrder", ["HasId"], order="object-ref<Order>"),
+               permission("a.md", "SendOrder", "driver")], published=[WITH_RULES])
+    assert list(definitions(d, "rule")) == ["HasId"]
+    assert not definitions(d, "actionType") and not definitions(d, "policy")
+    for part in ("Should it change?", "without the check HasId", "documents name driver"):
+        assert any(part in q for q in d.questions), part
+
+
+def test_the_model_is_told_which_rules_and_actions_exist():
+    told = describe_behavior(NS, Catalog([WITH_RULES]))
+    assert told[0].startswith("rule OrderIsPaid (order: object-ref<Order>)") and PAID in told[0]
+    assert told[1].endswith("[checks OrderIsPaid]") and not describe_behavior("new.space", Catalog([WITH_RULES]))
 
 
 def test_contradictions_need_quotes_that_exist(tmp_path):

@@ -45,7 +45,7 @@ Each has a working answer, so nothing is blocked. The ones worth settling first 
 |---|---|---|
 | **Q17** | Which content may be sent to an external model? | Up to `internal`, with emails, phone and account numbers masked. A local model may see everything. Masking is pattern-based and will miss some personal data, names in particular. |
 | **Q18** | Which model should be the default? | None; the offline pattern matcher runs without a key. Claude Haiku 5.5 handled the small card-disputes example well (2026-12-28, see Q19). Larger material and other models are untested. |
-| **Q19** | How is extraction quality measured? | By hand so far, on one short document and two tables. With Claude Haiku 5.5, six of six runs got cardinalities right and flagged the planted conflict, and five of six kept every rule and action. Since 2026-12-29 there is a [benchmark](../benchmarks/README.md) of six cases with automatic scoring. With Haiku 5.5, F1 is now 97% for concepts and relationships and 93% for rules and actions, up from 66% before the weaknesses it showed were fixed. The answer keys have not been reviewed yet, so these numbers are provisional. |
+| **Q19** | How is extraction quality measured? | By hand so far, on one short document and two tables. With Claude Haiku 5.5, six of six runs got cardinalities right and flagged the planted conflict, and five of six kept every rule and action. Since 2026-12-29 there is a [benchmark](../benchmarks/README.md) of six cases with automatic scoring. With Haiku 5.5, F1 is now 96% to 98% for concepts, relationships, and rules and actions. Rules and actions were at 66% before the weaknesses it showed were fixed. The answer keys have not been reviewed yet, so these numbers are provisional. |
 | **Q20** | Can people pause and correct a running agent? | No. A run finishes, and people correct its proposal. |
 
 ## 2. Decisions
@@ -103,6 +103,8 @@ Each has a working answer, so nothing is blocked. The ones worth settling first 
 | D33 | A rule that a document clearly states must be found, including who alone may do something. The benchmark counts a missing one as a mistake. Decided by the product owner, 2026-12-30. | If a rule is missing from the ontology, nobody who uses the ontology knows it exists. |
 | D34 | When sources disagree, Ontyvia shows the conflict and a person decides. Confirmed by the product owner, 2026-12-30. | Ontyvia can see that two sources differ, but not why. |
 | D35 | Ontyvia checks an Action and passes it on, and refuses it if a required rule is not met. The business system makes the change; the decision to act stays with the person, application or agent. Confirmed by the product owner, 2026-12-30. | Rules are kept in one place, and agents cannot skip them on this path. |
+| D36 | Discovery proposes who may perform an action only if a passage names the role. If one document says "only", roles from other documents get no access. If two documents each name a different "only", nobody gets access until people decide. | A permission gives access, so a guess is worse than a question. |
+| D37 | An action whose check cannot be written stays in the proposal without it. The missing check is an assumption, which nobody can approve without a reason. | Leaving out the whole action hides more than it protects, and the gap must be impossible to overlook. |
 
 ### Technology, for the prototype only
 

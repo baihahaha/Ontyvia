@@ -75,6 +75,8 @@ class OfflineProvider(LLMProvider):
                     "name": verb.capitalize() + target, "description": s, "quote": s, "preconditions": [],
                     "parameters": [] if creates else [{"name": _camel(m.group(2)), "type": f"object-ref<{target}>"}],
                     "effects": [{"change": "creates" if creates else "updates", "target": target}]})
+                if who := re.match(rf"^Only an? ({NOUN}?) (?:can|may) ", s):
+                    out["actions"][-1] |= {"performedBy": [who.group(1)], "nobodyElse": True, "performerQuote": s}
             elif re.search(r"\b(must|may not|cannot|only|within)\b", s):
                 out["rules"].append({"name": "", "description": s, "parameters": [], "condition": "", "message": s,
                                      "quote": s})

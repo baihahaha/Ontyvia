@@ -15,7 +15,7 @@ import yaml
 from pydantic import ValidationError
 
 from ontyvia.ai.llm import Content, Gateway, LLMError
-from ontyvia.ai.vectors import Embedder, similarity, words
+from ontyvia.ai.vectors import Embedder, similarity, singular, words
 from ontyvia.core.catalog import Catalog
 from ontyvia.core.metamodel import KIND_MODELS, KINDS, Model, Namespace
 from ontyvia.core.registry import Change, Evidence
@@ -24,7 +24,7 @@ from ontyvia.errors import InvalidRequest, NotFound
 from ontyvia.grounding.deployment import Deployment, Environment
 from ontyvia.grounding.providers import Condition
 
-PROMPT_VERSION = "extract-3"
+PROMPT_VERSION = "extract-5"
 PropertyKind = Literal["string", "boolean", "integer", "decimal", "date", "timestamp", "enum"]
 
 
@@ -87,8 +87,13 @@ class CandidateAction(Model):
     preconditions: list[str] = []
     effects: list[CandidateEffect] = []
     quote: str = ""
+    performed_by: list[str] = []
+    nobody_else: bool = False
+    performer_quote: str = ""
 
 
+# Model providers limit how complex an answer format may be, and publish no number. Another list of objects here was
+# rejected by the Anthropic API (2026-12-30), so try a change of the format with a real model before relying on it.
 class Extraction(Model):
     objects: list[CandidateObject] = []
     relationships: list[CandidateRelationship] = []
@@ -134,10 +139,17 @@ arithmetic with + - * /, and text in quotes such as order.status == 'open'.
 - A condition may use only the rule's own parameters, and paths that start from them. Follow a relationship by its \
 name, not by the name of its target. Example: parameters order: object-ref<Order> and refundAmount: decimal, \
 condition refundAmount <= order.total.
+- Dates: a rule is checked at the moment of the action. "Within 30 days after the parcel was sent" is \
+days_since(parcel.sentOn) <= 30, and "until the parcel expires" is days_since(parcel.expiresOn) <= 0.
 - parameter types are string, integer, decimal, boolean, date, timestamp, object-ref<Name> or object-set<Name>.
 - actions: operations people are allowed to perform. preconditions lists rule names. A rule used as a precondition \
 takes its parameters from the action's parameters of the same name, so an action must have all of them. An object \
 that an action creates does not exist yet when its rules are checked: such rules take the action's inputs instead.
+- performedBy: who may perform the action, if the text names a job role, a team or a kind of user for it, in the \
+singular, such as "warehouse manager". Otherwise leave it empty. nobodyElse is true if the text says that only they may. \
+performerQuote is the exact sentence that names them. The role belongs here and not in a rule. Every other condition \
+of the action still is a rule and one of its preconditions: "a clerk sends a parcel only if it is paid" gives performedBy \
+clerk and also a rule parcel.status == 'paid'.
 - effects: for creates, updates and deletes, target is an object name such as Order. For links and unlinks, target is \
 a relationship name such as placedBy.
 - quote: the exact sentence the item comes from, copied character for character.
@@ -146,6 +158,13 @@ a relationship name such as placedBy.
 These concepts already exist, listed with their properties and relationships. Use their names instead of defining \
 them again. Only if the text gives one of them a new property or a new allowed value, return it under its existing \
 name with just the properties that are new or changed; for allowed values, list all that are valid now:
+"""
+
+EXISTING_BEHAVIOR = """
+
+These rules and actions already exist as well. Do not return them again, under this or another name. If the text applies \
+an existing rule to a new action, put the existing name in its preconditions. Only if the text says who may perform an \
+existing action, return that action with its existing name and performedBy:
 """
 
 
@@ -218,6 +237,7 @@ class Finding:
     assumptions: list[str] = field(default_factory=list)
     observed: dict[str, list[str]] = field(default_factory=dict)  # codes seen in the data; for reviewers, not models
     codes: dict[str, dict[str, str]] = field(default_factory=dict)  # property -> code in the data -> allowed value
+    only: bool = False  # for a permission: the text says that nobody else may
 
 
 @dataclass
@@ -226,6 +246,7 @@ class Findings:
     questions: list[str] = field(default_factory=list)
     mappings: dict[str, dict] = field(default_factory=dict)  # element name -> suggested mapping
     source: str = ""  # the document, for findings from a document
+    unwritten: dict[str, str] = field(default_factory=dict)  # rule that is no condition -> what it says
 
     def of(self, kind):
         return [f for f in self.items if f.kind == kind]
@@ -280,9 +301,22 @@ def describe(name: str, catalog: Catalog) -> str:
     return f"{name}: {catalog.elements[kind][name].description} [{listed}]"
 
 
-def top_down(gateway: Gateway, actor: str, document: Document, known: list[str]) -> Findings:
+def describe_behavior(namespace: str, catalog: Catalog) -> list[str]:
+    """The published rules and actions of one namespace, so that a model uses them instead of inventing them again."""
+    if namespace not in catalog.namespaces:
+        return []
+    ns = catalog.namespaces[namespace]
+    return [*(f"rule {n} ({', '.join(f'{p}: {t}' for p, t in r.parameters.items())}): {r.description} [{r.condition}]"
+              for n, r in ns.rules.items()),
+            *(f"action {n}: {a.description} [checks {', '.join(p.rule for p in a.preconditions) or 'nothing'}]"
+              for n, a in ns.action_types.items())]
+
+
+def top_down(gateway: Gateway, actor: str, document: Document, known: list[str], behavior: list[str] = ()) -> Findings:
     content = [Content(document.text, document.name, document.classification)]
     instructions = INSTRUCTIONS + "\n".join(f"- {k}" for k in known)
+    if behavior:
+        instructions += EXISTING_BEHAVIOR + "\n".join(f"- {b}" for b in behavior)
     last_error = None
     for _ in range(2):
         try:
@@ -341,19 +375,44 @@ def top_down(gateway: Gateway, actor: str, document: Document, known: list[str])
         add("relationshipType", camel(r.name.rpartition(".")[2]), {
             "description": r.description, "source": r.source, "target": r.target, "inverseName": camel(r.inverse_name),
             "sourceCardinality": r.sources_for_one_target, "targetCardinality": r.targets_for_one_source}, r.quote)
+
+    def simple(name):
+        return pascal(name.rpartition(".")[2])
+
     for r in extraction.rules:
         if not r.condition:
+            out.unwritten[simple(r.name)] = r.description
             out.questions.append(f"{document.name}: rule not yet formalized: {r.description}")
             continue
-        add("rule", pascal(r.name), {"description": r.description, "message": r.message or r.description,
+        add("rule", simple(r.name), {"description": r.description, "message": r.message or r.description,
                                      "parameters": {camel(p.name): p.type for p in r.parameters},
                                      "condition": r.condition}, r.quote)
     for a in extraction.actions:
-        add("actionType", pascal(a.name), {
+        add("actionType", simple(a.name), {
             "description": a.description, "parameters": {camel(p.name): {"type": p.type} for p in a.parameters},
-            "preconditions": [{"rule": pascal(p)} for p in a.preconditions],
+            "preconditions": [{"rule": simple(p)} for p in a.preconditions],
             "effects": [{e.change: e.target} for e in a.effects]}, a.quote)
+    for a in extraction.actions:
+        name, quote = simple(a.name), a.performer_quote or a.quote
+        roles = list(dict.fromkeys(filter(None, map(_role, a.performed_by))))
+        if not roles:
+            continue
+        found = evidence(f"WhoMay{name}", quote)
+        # A permission gives access, so the text itself must name every role.
+        if not found or not all(set(words(r)) <= set(words(quote)) for r in roles):
+            out.questions.append(f"{document.name}: who may perform {name}? The model answered "
+                                 f"{', '.join(roles)}, but gave no passage that says so.")
+            continue
+        out.items.append(Finding("policy", f"WhoMay{name}", {
+            "description": squash(quote), "subject": {"roles": roles}, "operation": "invoke",
+            "resources": [name], "effect": "allow"}, found, "top-down", only=a.nobody_else))
     return out
+
+
+def _role(text: str) -> str:
+    """disputes-manager, for "Disputes managers"."""
+    parts = re.findall(r"[a-z0-9]+", re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", text).lower())
+    return "-".join([*parts[:-1], singular(parts[-1])]) if parts else ""
 
 
 def contradictions(gateway: Gateway, actor: str, documents: list[Document]) -> tuple[list[Contradiction], list[str]]:
@@ -576,6 +635,10 @@ def converge(namespace: str, description: str, sets: list[Findings], catalog: Ca
 
     relationships = _relationships(namespace, sets, resolve, catalog, questions, reused)
     behavior = _behavior(sets, alias, questions)
+    for f in behavior:
+        _rename_types(f.definition, resolve)
+        _resolve_effects(f.definition, namespace, objects | extended, {r.name for r in relationships}, resolve, catalog)
+    behavior = _reuse_behavior(existing_ns, behavior, catalog, questions, reused)
 
     changes, evidence = [], []
 
@@ -599,11 +662,10 @@ def converge(namespace: str, description: str, sets: list[Findings], catalog: Ca
     for f in relationships:
         emit("relationshipType", f)
     for f in behavior:
-        _rename_types(f.definition, resolve)
-        _resolve_effects(f.definition, namespace, objects | extended, {r.name for r in relationships}, resolve, catalog)
         emit(f.kind, f)
 
-    changes, dropped = _keep_valid(namespace, existing_ns, changes, catalog, questions)
+    unwritten = {n: text for s in sets for n, text in s.unwritten.items()}
+    changes, dropped = _keep_valid(namespace, existing_ns, changes, catalog, questions, unwritten)
     kept = {c.element for c in changes}
     evidence = [e for e in evidence if e.element in kept]
     needs = sorted(_dependencies(changes, catalog) - {namespace})
@@ -926,9 +988,9 @@ def _behavior(sets: list[Findings], alias: dict[str, str], questions: list[str])
             for p in a.definition["preconditions"]:
                 p["rule"] = renamed.get(p["rule"], p["rule"])
 
-    def called(f):
+    def called(name):
         """The name with the word this ontology uses: OpenChargeback is OpenDispute if both are one concept."""
-        name = words(f.name)
+        name = words(name)
         for other, main in alias.items():
             old, new = words(other), words(main.rpartition(".")[2])
             for i in range(len(name) - len(old) + 1):
@@ -939,9 +1001,10 @@ def _behavior(sets: list[Findings], alias: dict[str, str], questions: list[str])
     actions: dict[tuple, Finding] = {}
     for s in sets:
         for f in s.of("actionType"):
-            twin = actions.get(called(f))
+            key = called(f.name)
+            twin = actions.get(key)
             if not twin:
-                actions[called(f)] = f
+                actions[key] = f
                 continue
             # The fuller description counts; the other one still is evidence.
             main, other = sorted((twin, f), key=lambda x: -len(x.definition["preconditions"]) - len(x.definition["effects"]))
@@ -949,13 +1012,103 @@ def _behavior(sets: list[Findings], alias: dict[str, str], questions: list[str])
             if {str(x) for x in other.definition["preconditions"]} - {str(x) for x in main.definition["preconditions"]}:
                 questions.append(f"{main.name}: the documents name different conditions for this action. Only those of the "
                                  "fuller description are used. Is that right?")
-            main.name = next((x.name for x in (main, other) if tuple(words(x.name)) == called(f)), main.name)
-            actions[called(f)] = main
-    return [*rules.values(), *actions.values()]
+            main.name = next((x.name for x in (main, other) if tuple(words(x.name)) == key), main.name)
+            actions[key] = main
+
+    permissions: dict[tuple, list[Finding]] = {}
+    for s in sets:
+        for f in s.of("policy"):
+            permissions.setdefault(called(f.definition["resources"][0]), []).append(f)
+    merged = []
+    for key, found in permissions.items():
+        name = actions[key].name if key in actions else found[0].definition["resources"][0]
+        merged += _permission(name, found, questions)
+    return [*rules.values(), *actions.values(), *merged]
+
+
+def _roles(f: Finding) -> set[str]:
+    return set(f.definition["subject"]["roles"])
+
+
+def _permission(action: str, found: list[Finding], questions: list[str]) -> list[Finding]:
+    """One policy per action. If a text says "only", nobody else gets access because another text mentions them."""
+    limits = [f for f in found if f.only]
+    if any(_roles(f) != _roles(limits[0]) for f in limits):
+        questions.append(f"Who may perform {action}? The documents each name someone else as the only one: "
+                         f"{'; '.join(', '.join(sorted(_roles(f))) for f in limits)}. Nobody may until this is settled.")
+        return []
+    used = limits or found
+    roles = list(dict.fromkeys(r for f in used for r in f.definition["subject"]["roles"]))
+    others = sorted({r for f in found for r in _roles(f)} - set(roles))
+    if others:
+        questions.append(f"{action}: a document says that only {', '.join(roles)} may do this, but {', '.join(others)} "
+                         "is mentioned as well. Which is right?")
+    base = used[0]
+    base.name = f"WhoMay{action}"
+    base.definition |= {"subject": {"roles": roles}, "resources": [action]}
+    base.evidence = [e for f in used for e in f.evidence]
+    return [base]
 
 
 def _logic(f: Finding) -> tuple:
     return re.sub(r"\s+", "", f.definition["condition"]), tuple(f.definition["parameters"].items())
+
+
+def _meaning(condition: str, parameters: dict[str, str], namespace: str, catalog: Catalog) -> tuple:
+    """What a rule says, whatever its parameters are called and however its text is quoted."""
+    text = re.sub(r"\s+", "", condition).replace('"', "'")
+    for i, name in enumerate(parameters):
+        text = re.sub(rf"(?<![\w.']){re.escape(name)}(?![\w'])", f"${i}", text)
+    return text, tuple(str(catalog.parse_type(t, namespace) or t) for t in parameters.values())
+
+
+def _reuse_behavior(ns: Namespace, found: list[Finding], catalog: Catalog, questions, reused) -> list[Finding]:
+    """Leave published rules, actions and policies as they are. What differs from them is only asked about (D30)."""
+    known = {n: _meaning(r.condition, r.parameters, ns.namespace, catalog) for n, r in ns.rules.items()}
+    actions = {tuple(words(n)): n for n in ns.action_types}
+    replaced: dict[str, tuple[str, dict[str, str]]] = {}  # candidate rule -> published rule and its arguments
+    out = []
+    for f in found:
+        d = f.definition
+        if f.kind == "rule":
+            mine = _meaning(d["condition"], d["parameters"], ns.namespace, catalog)
+            same = f.name if known.get(f.name) == mine else next((n for n, m in known.items() if m == mine), None)
+            if same or f.name in known:
+                target = same or f.name
+                if not same:
+                    questions.append(f"{f.name} is published as `{ns.rules[f.name].condition}`, but the documents suggest "
+                                     f"`{d['condition']}`. Should it change?")
+                reused[f.name] = f"{ns.namespace}.{target}"
+                replaced[f.name] = target, {a: b for a, b in zip(ns.rules[target].parameters, d["parameters"]) if a != b}
+                continue
+        elif f.kind == "actionType" and (name := actions.get(tuple(words(f.name)))):
+            reused[f.name] = f"{ns.namespace}.{name}"
+            rules = [replaced.get(p["rule"], (p["rule"],))[0] for p in d["preconditions"]]
+            new = [r for r in rules if r not in {p.rule.rpartition(".")[2] for p in ns.action_types[name].preconditions}]
+            if new:
+                questions.append(f"{name} is published without the check {', '.join(new)}, which the documents mention. "
+                                 "Should it be added?")
+            continue
+        elif f.kind == "actionType":
+            for p in d["preconditions"]:
+                if p["rule"] in replaced:
+                    p["rule"], arguments = replaced[p["rule"]]
+                    if arguments:
+                        p["arguments"] = arguments
+        elif f.kind == "policy":
+            name = actions.get(tuple(words(d["resources"][0])))
+            granted = [p for p in ns.policies.values() if name and p.operation == "invoke" and name in {
+                r.rpartition(".")[2] for r in p.resources}]
+            if granted:
+                roles = {r for p in granted if p.effect == "allow" for r in p.subject.roles}
+                if roles != _roles(f):
+                    questions.append(f"{name}: published for {', '.join(sorted(roles)) or 'nobody by role'}, but the "
+                                     f"documents name {', '.join(sorted(_roles(f)))}. Who may do it?")
+                continue
+            if name:
+                d["resources"] = [name]
+        out.append(f)
+    return out
 
 
 def _text(f: Finding) -> str:
@@ -1115,13 +1268,31 @@ def _dependencies(changes: list[Change], catalog: Catalog) -> set[str]:
     return {catalog.namespace_of(q) for q in set(re.findall(r"[a-z][\w]*(?:\.[\w]+)+", text)) & names}
 
 
-def _keep_valid(namespace, base: Namespace, changes, catalog: Catalog, questions) -> tuple[list[Change], list[str]]:
-    """Drop definitions that cannot be valid, and say which. Repeats because dropping one can invalidate another."""
-    dropped = []
+def _keep_valid(namespace, base: Namespace, changes, catalog: Catalog, questions,
+                unwritten: dict[str, str]) -> tuple[list[Change], list[str]]:
+    """Drop definitions that cannot be valid, and say which. Repeats because dropping one can invalidate another.
+
+    An action is not dropped because of a check that cannot be written or attached. It stays without that check, as an
+    assumption, which nobody can approve without giving a reason."""
+    dropped, unwritten = [], dict(unwritten)
+
+    def detach(action: Change, rule: str, reason: str):
+        action.definition = action.definition | {
+            "preconditions": [p for p in action.definition["preconditions"] if p["rule"] != rule]}
+        text = f"{rule} ({unwritten[rule].rstrip('.')})" if unwritten.get(rule) else rule
+        action.assumptions = [*action.assumptions, f"This check is missing: {text}. {reason}"]
+        questions.append(f"{action.name} does not check {text}. {reason} How should it be enforced?")
+
     while True:
+        rules = {*base.rules, *(c.name for c in changes if c.kind == "rule")}
+        for c in changes:
+            for p in c.definition.get("preconditions", []) if c.kind == "actionType" else []:
+                if p["rule"] not in rules and p["rule"] not in catalog.elements["rule"]:
+                    detach(c, p["rule"], "It could not be written as a valid condition.")
         ns = base.model_copy(deep=True)
         ns.depends_on = sorted({*base.depends_on, *(_dependencies(changes, catalog) - {namespace})})
         bad: dict[str, str] = {}
+        detached = False
         for c in changes:
             try:
                 getattr(ns, KINDS[c.kind])[c.name] = KIND_MODELS[c.kind].model_validate(c.definition)
@@ -1130,11 +1301,23 @@ def _keep_valid(namespace, base: Namespace, changes, catalog: Catalog, questions
         if not bad:
             others = [n for n in catalog.namespaces.values() if n.namespace != namespace]
             for issue in validate([*others, ns], only={namespace}):
+                name = issue.element.removeprefix(namespace + ".")
+                action = next((c for c in changes if c.kind == "actionType" and c.name == name), None)
+                if issue.severity == "error" and action and issue.code in ("invalid_precondition", "type_mismatch"):
+                    rule = next((p["rule"] for p in action.definition.get("preconditions", [])
+                                 if issue.message.startswith((f"{p['rule']} ", f"{p['rule']}."))), None)
+                    if rule:
+                        detach(action, rule, "The action does not supply what it needs.")
+                        detached = True
+                        continue
+                    if detached:
+                        continue  # a second complaint about the same check
                 if issue.severity == "error" and issue.element != namespace:
                     bad.setdefault(issue.element.removeprefix(namespace + "."), issue.message)
         bad = {n: m for n, m in bad.items() if any(c.name == n for c in changes)}
-        if not bad:
+        if not bad and not detached:
             return changes, dropped
+        unwritten |= {c.name: c.definition.get("description", "") for c in changes if c.kind == "rule" and c.name in bad}
         for name, message in bad.items():
             dropped.append(name)
             questions.append(f"{name} was left out because it is not valid yet: {message}")

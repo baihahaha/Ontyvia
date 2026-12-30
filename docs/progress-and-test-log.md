@@ -17,6 +17,15 @@ What has been built, how it was tested, and what remains untested. The reasons b
 
 ## 2. What was done
 
+### 2026-12-30: who may act, missing checks and published rules
+
+| Weakness | Now |
+|---|---|
+| Discovery never proposed who may do something | It proposes a Policy when a passage names the role. "Only" keeps out roles that another document mentions (D36). |
+| An action was left out when one of its rules could not be written as a condition | The action stays, and the missing check is an assumption that a reviewer must address (D37) |
+| The model did not know the published rules and proposed them again under other names | It is told about them, and a rule with the same meaning is recognized |
+| A rule or action with the name of a published one replaced it in the proposal | The published one stays, and a question names the difference (D30) |
+
 ### 2026-12-30: clearly stated rules are required
 
 The product owner decided that a clearly stated rule must be found (D33). The answer keys now require five things that were optional or not scored: an offer only for an approved application, no decision without verified income (`loans`), a severity from 1 to 5 (`complaints`), release only of a held order (`transfers`), and that only a disputes manager can close a dispute (`disputes`). They were chosen from the documents, without looking at mistakes in the held-out cases.
@@ -46,9 +55,6 @@ Still open:
 |---|---|
 | A link between tables is found only if it is a declared foreign key or refers to an object that already has data | `cards` |
 | Dates stored as text are recognized only under some column names | `cards` |
-| The model is not told which rules exist, so it can propose a published rule again under another name | `membership` |
-| An action is left out when one of its rules cannot be written as a condition, such as "only a manager". A question says so. | `disputes` |
-| Discovery never proposes a Policy, so "only a disputes manager can close a dispute" becomes a question at best | `disputes` |
 | The comparison of documents sometimes reports a contradiction that is none (one of three runs) | `disputes` |
 
 ### 2026-12-29: fixes after the second architecture review
@@ -115,7 +121,7 @@ An external review listed 16 findings. The ones below were reproduced first and 
 
 ## 3. Automated tests
 
-**Last run 2026-12-30: 278 passed, 0 failed.** The code style check (Ruff) also passes. These tests use no real model and need no key.
+**Last run 2026-12-30: 288 passed, 0 failed.** The code style check (Ruff) also passes. These tests use no real model and need no key.
 
 | Suite | Passed | Covers |
 |---|---|---|
@@ -123,12 +129,29 @@ An external review listed 16 findings. The ones below were reproduced first and 
 | `tests/test_runtime.py` | 49 | Objects across sources, filters, unknown values when a source is down, permissions, Actions, approval, duplicate and concurrent requests, recovery, the consumer example |
 | `tests/test_ai.py` | 22 | Discovery, evidence checks, blocking and masking of content, model adapters against simulated responses, vector search, HTTP API |
 | `tests/test_safety.py` | 75 | Approval after changes, unknown outcomes, answers of executing systems, outdated and contradicting evidence, invented value lists, contradicting or incomplete links, hidden values, filters, duplicate keys, what a model may see, invalid agent requests |
-| `tests/test_discovery.py` | 20 | Merging several documents and tables: synonyms, equal names, links, additions to published concepts, codes, contradictions, both kinds of quotes |
+| `tests/test_discovery.py` | 30 | Merging several documents and tables: synonyms, equal names, links, additions to published concepts, codes, contradictions, both kinds of quotes, who may act, missing checks, published rules |
 | `tests/test_benchmark.py` | 50 | Every answer key is valid and earns full marks, wrong answers lose points in the right area, the budget is never exceeded even by parallel calls, saved answers get the same score again, the review page shows every expected element, held-out mistakes stay out of reports |
 
 Run them with `uv run --all-extras pytest`.
 
 ## 4. Manual tests
+
+### Benchmark with Claude Haiku 5.5, 2026-12-30
+
+Same six cases and answer keys, before and after the four fixes above. **Provisional: the answer keys have not been reviewed.**
+
+| Area (F1) | Before (3 rounds) | After (2 rounds) | After: right, missed, invented |
+|---|---|---|---|
+| Concepts | 97% | 98% | 370, 6, 9 |
+| Relationships | 97% | 96% | 119, 7, 4 |
+| Rules and actions | 93% | 96% | 118, 4, 6 |
+| Conflicts and questions | 100% | 100% | 22, 0, 0 |
+| Evidence | 98% | 99% | 132, 4, 0 |
+
+- Rules and actions by case: `membership` 75% to 100%, `disputes` 85–97% to 100%, `loans` 95–100% to 92–100%. Held out: `complaints` 92–96% to 96%, `transfers` 84–90% to 86–90%.
+- Differences of one or two points are within the variation between rounds.
+- It took three runs. In the first, the API rejected the answer format as too complex, so nothing was extracted. In the second (three rounds, prompt `extract-4`), rules and actions fell to 88%: the instruction that a role "is never a rule" made the model skip other conditions as well. The third (`extract-5`) is the one in the table.
+- Real cost of all runs and trials: 0.21 USD of a limit of 0.25. The report of the first run says 0.2455, because the benchmark counts a rejected call at its highest possible price.
 
 ### Benchmark with Claude Haiku 5.5, 2026-12-29
 

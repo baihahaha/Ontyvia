@@ -155,6 +155,9 @@ def reading_section(case: Case, p: Prediction) -> str:
                     "preconditions": [{"rule": q} for q in a["preconditions"]],
                     "effects": [{e["change"]: e["target"]} for e in a["effects"]]}
             rows.append(["action", E(a["name"]), sketch("actionType", body), quote_note(a["quote"], text)])
+            if who := a.get("performedBy"):
+                rows.append(["permission", E(a["name"]), f"{'Only ' if a['nobodyElse'] else ''}{E(', '.join(who))}",
+                             quote_note(a["performerQuote"], text)])
         questions = data.get("openQuestions", [])
         out.append(fold(f"From {E(x['document'])}, by the model: {len(rows)} findings, {len(questions)} questions",
                         table(["Kind", "Name", "What the model returned", "Check by Ontyvia"], rows)

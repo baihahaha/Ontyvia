@@ -12,7 +12,17 @@ import json
 import logging
 import uuid
 
-from ontyvia.ai.discovery import Draft, Findings, Library, bottom_up, contradictions, converge, describe, top_down
+from ontyvia.ai.discovery import (
+    Draft,
+    Findings,
+    Library,
+    bottom_up,
+    contradictions,
+    converge,
+    describe,
+    describe_behavior,
+    top_down,
+)
 from ontyvia.ai.llm import Gateway, Tool, Turn
 from ontyvia.ai.vectors import VectorIndex
 from ontyvia.core.metamodel import NAMESPACE_PATTERN, Model
@@ -154,7 +164,8 @@ class _Session:
             raise InvalidRequest(f"{document} is not part of this request")
         catalog = self.e.registry.catalog()
         known = [describe(q, catalog) for k in ("interface", "objectType") for q in catalog.elements[k]]
-        found = top_down(self.e.gateway, self.e.actor.id, self.e.library.get(document), known)
+        found = top_down(self.e.gateway, self.e.actor.id, self.e.library.get(document), known,
+                         describe_behavior(self.request.namespace, catalog))
         self._keep(f"document:{document}", found)
         return self._summary(found)
 
