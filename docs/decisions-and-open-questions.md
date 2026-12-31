@@ -1,6 +1,6 @@
 # Decisions and Open Questions
 
-**Updated:** 2026-12-30
+**Updated:** 2026-12-31
 **Applies to:** [Product Definition v0.3](product-definition.md), [Meta-model v0.2](ontology-meta-model.md) and the first prototype
 
 This file records what has been decided, and what is still open together with the answer the prototype currently uses. When a question is settled, move it to the decisions.
@@ -14,7 +14,6 @@ Each has a working answer, so nothing is blocked. The ones worth settling first 
 | # | Question | Working answer in the prototype | Why it matters |
 |---|---|---|---|
 | **Q2** | Whose permissions apply when a rule reads data the caller cannot see? | Preconditions are checked with platform authority. The caller sees the outcome and the rule's message, never the data. Calling a Function or Rule directly requires read access to everything it uses. | An outcome can still reveal something, such as that a customer has an open case. |
-| **Q3** | Which open-source license? | None chosen; there is no LICENSE file. | Nobody else can legally reuse the code until this is settled. |
 | **Q4** | How should money be modeled? | A plain `decimal`, with currency as a separate property. | Totals across currencies are possible today and meaningless. A `money` type would prevent them. |
 | **Q5** | How are users authenticated? | Not at all. The caller names a demo identity, and the server listens on localhost only. | Required before anyone else can use it. |
 
@@ -107,7 +106,11 @@ Each has a working answer, so nothing is blocked. The ones worth settling first 
 | D37 | An action whose check cannot be written stays in the proposal, with the check listed in `missingChecks`. A reviewer must give a reason to approve it, and nobody can invoke it until the check is settled. Taking a check off the list needs a reason too. Corrected 2026-12-30: until then a quote for the action was enough to approve it, and it could be invoked without the check. | Leaving out the whole action hides more than it protects. Approving a definition is not the same as allowing it to run with a gap. |
 | D38 | A permission that an agent proposes always needs a reviewer's reason, even with a fitting passage. A passage that denies something or names an exception never becomes a permission, only a question. | Software cannot be sure that a sentence naming a role also gives it access. |
 | D39 | An approval, or a repeat after an unknown outcome, counts only while the request stands for the same objects as when it was made. | The same words can point to another customer once the data has changed. |
-| D40 | Text is compared and sorted by character code, whatever the source does by itself. A source that cannot do so only delivers the rows, and Ontyvia filters and sorts them. | The same query must give the same answer on every source. |
+| D40 | Text is compared and sorted by character code, whatever the source does by itself. A source that cannot do so only delivers the rows, and Ontyvia filters and sorts them. This includes the business key, which decides the order where nothing else does (completed 2026-12-31). | The same query must give the same answer on every source. |
+| D41 | The license is Apache 2.0 (settles Q3). Decided by the product owner, 2026-12-31. | Companies can use and extend Ontyvia, and it includes a patent license. |
+| D42 | The key sent to an executing system contains the person, the Action and the caller's key. | One system may carry out several Actions. The same caller's key for two of them means two requests. |
+| D43 | v0.1.0 is the standalone prototype. Reading data through Datyvia is planned for v0.2.0, as an optional source. Decided by the product owner, 2026-12-31. | Each product works without the other. |
+| D44 | In the planned company credit overview, the amount of a loan is what is still owed, not the original amount. Decided by the product owner, 2026-12-31. | Only what is still owed uses up the limit. |
 
 ### Technology, for the prototype only
 

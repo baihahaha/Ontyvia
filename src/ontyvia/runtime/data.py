@@ -349,8 +349,12 @@ class ReadSession:
                 self.warn(f"Some {object_type} objects have an invalid {name}, so they may be missing here",
                           object_type, prop=name)
         order = [(pushable(n, True), desc) for n, desc in order_by]
-        paged = (complete and limit is not None and m.identity.method != "linked" and all(f for f, _ in order))
         tie = [(c, False) for c in m.identity.columns]
+        # The key decides the order where nothing else does, so the source must sort it as Ontyvia does.
+        keys = [provider.asset(m.asset).column(c) for c, _ in tie]
+        sorts_keys = provider.exact_text or not any(k is None or k.is_text for k in keys)
+        paged = (complete and limit is not None and m.identity.method != "linked" and sorts_keys
+                 and all(f for f, _ in order))
         # Where keys may repeat, a page of rows is a page of objects only if no key repeats up to its end,
         # so everything before it is read as well.
         skip = 0 if self._unique(m) else offset
@@ -367,6 +371,8 @@ class ReadSession:
         if len(rows) > SCAN_LIMIT:
             raise QueryTooBroad(f"More than {SCAN_LIMIT} {object_type} objects would have to be read. "
                                 f"Add a filter that {m.source} can apply.")
+        if not sorts_keys:
+            rows.sort(key=lambda r: [(r[c] is None, isinstance(r[c], str), 0 if r[c] is None else r[c]) for c, _ in tie])
         return self._records(object_type, rows), False
 
     # ------------------------------------------------------------ links

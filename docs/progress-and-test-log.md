@@ -1,6 +1,6 @@
 # Progress and Test Log
 
-**Updated:** 2026-12-30
+**Updated:** 2026-12-31
 
 What has been built, how it was tested, and what remains untested. The reasons behind design choices are in [Decisions and Open Questions](decisions-and-open-questions.md). Newest entries come first in each section.
 
@@ -16,6 +16,17 @@ What has been built, how it was tested, and what remains untested. The reasons b
 | Login, external query engine, PostgreSQL and other connectors, CSV and Parquet | Not built |
 
 ## 2. What was done
+
+### 2026-12-31: v0.1.0
+
+Two findings of the fourth architecture review were reproduced or confirmed in the code, fixed and covered by tests:
+
+| Weakness | Now |
+|---|---|
+| With a source that compares text its own way, pages without an explicit order, or with equal values, could contain other objects. SQLite and DuckDB were not affected. | Such a source is never asked for a page. Ontyvia sorts by the business key itself, or says that the query is too broad (D40). |
+| Two Actions called with the same key could look like one request to the executing system, which could then skip the second | The Action is part of the key (D42). A request that was already sent keeps its old key. |
+
+Linked objects are now always shown in the same order. The license is Apache 2.0, and the [release notes](../CHANGELOG.md) describe the version.
 
 ### 2026-12-30: fixes after the third architecture review
 
@@ -143,14 +154,14 @@ An external review listed 16 findings. The ones below were reproduced first and 
 
 ## 3. Automated tests
 
-**Last run 2026-12-30: 310 passed, 0 failed.** The code style check (Ruff) also passes. These tests use no real model and need no key.
+**Last run 2026-12-31: 316 passed, 0 failed.** The code style check (Ruff) also passes. These tests use no real model and need no key.
 
 | Suite | Passed | Covers |
 |---|---|---|
 | `tests/test_core.py` | 62 | Expression language, validation, compatibility, review and publishing, rollback, history that cannot be rewritten, core without any AI module |
 | `tests/test_runtime.py` | 49 | Objects across sources, filters, unknown values when a source is down, permissions, Actions, approval, duplicate and concurrent requests, recovery, the consumer example |
 | `tests/test_ai.py` | 22 | Discovery, evidence checks, blocking and masking of content, model adapters against simulated responses, vector search, HTTP API |
-| `tests/test_safety.py` | 85 | Missing checks, reasons for permissions and contradictions, requests that stand for other objects, text comparison, approval after changes, unknown outcomes, answers of executing systems, outdated and contradicting evidence, invented value lists, contradicting or incomplete links, hidden values, filters, duplicate keys, what a model may see, invalid agent requests |
+| `tests/test_safety.py` | 91 | Order of pages, request keys, missing checks, reasons for permissions and contradictions, requests that stand for other objects, text comparison, approval after changes, unknown outcomes, answers of executing systems, outdated and contradicting evidence, invented value lists, contradicting or incomplete links, hidden values, filters, duplicate keys, what a model may see, invalid agent requests |
 | `tests/test_discovery.py` | 37 | Prohibitions, merging several documents and tables: synonyms, equal names, links, additions to published concepts, codes, contradictions, both kinds of quotes, who may act, missing checks, published rules |
 | `tests/test_benchmark.py` | 55 | Broken actions and invented quotes lose points, every answer key is valid and earns full marks, wrong answers lose points in the right area, the budget is never exceeded even by parallel calls, saved answers get the same score again, the review page shows every expected element, held-out mistakes stay out of reports |
 
@@ -222,7 +233,6 @@ Input: one short document and two small tables about card disputes. The document
 ## 5. Not tested yet
 
 - Long or messy real documents, and databases with many tables.
-- The GitHub workflow itself, which runs for the first time after the next push.
 - OpenAI, a local model, or any Claude model other than Haiku 5.5.
 - Performance and large data volumes.
 - Real company data, which should wait for login and permissions.

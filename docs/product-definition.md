@@ -66,7 +66,7 @@ The layers do not imply a mandatory layer-by-layer call path. An agent can use t
 
 Ontyvia's core functions, runtime, design tools and key extension mechanisms should be fully open source and support self-hosting. No core ontology capability should depend on a proprietary vendor-hosted service.
 
-The specific open-source license will be confirmed during project initialization.
+The license is Apache 2.0 (decided 2026-12-31).
 
 ### 3.2 Vendor Neutrality
 

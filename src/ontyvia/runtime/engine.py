@@ -377,7 +377,7 @@ class Engine:
         if not self.policy.can_traverse(actor, entries[0][0]):
             raise Forbidden(f"You cannot follow {name!r}")
         links, complete = ctx.session.traverse([start], start.type, name)
-        visible = [x for x in links if self.policy.can_read_type(actor, x.target.type)]
+        visible = sorted((x for x in links if self.policy.can_read_type(actor, x.target.type)), key=lambda x: str(x.target))
         if len(visible) < len(links):
             ctx.session.warn("Some linked objects are not shown because you cannot read their type")
         return {"links": [{"object": self._view(ctx, actor, x.target),
@@ -521,7 +521,8 @@ class Engine:
 
         results = self._preconditions(ctx, action, args)
         body = {"id": f"I-{uuid.uuid4().hex[:10]}", "action": action, "actor": actor.dump(), "parameters": params,
-                "idempotencyKey": idempotency_key, "policies": decision.policies, "preconditions": results,
+                "idempotencyKey": idempotency_key, "requestKey": json.dumps([actor.id, action, idempotency_key]),
+                "policies": decision.policies, "preconditions": results,
                 "warnings": self._warnings(ctx, actor), "createdAt": now(), "status": "executing",
                 "release": self.deployment.releases[self.catalog.namespace_of(action)],
                 "contract": self.contract(action), "sent": self._sent(args),
@@ -581,8 +582,10 @@ class Engine:
         definition = self.catalog.get("actionType", action)
         # As recorded with the request: repeating it later must ask for the same thing.
         enforce = body.get("enforce", [p.rule for p in definition.preconditions if p.enforcement == "executor"])
-        request = ExecutionRequest(body["id"], action, args, body["actor"]["id"],
-                                   f"{body['actor']['id']}:{body['idempotencyKey']}", enforce)
+        # The action is part of the key, because one system may carry out several. Requests from before v0.1.0 keep the key
+        # they were sent with: a new one would look like a new request.
+        key = body.get("requestKey") or f"{body['actor']['id']}:{body['idempotencyKey']}"
+        request = ExecutionRequest(body["id"], action, args, body["actor"]["id"], key, enforce)
         try:
             result = self.env.executors[self.deployment.actions[action]].execute(request)
             output = self._output(definition, action, result)

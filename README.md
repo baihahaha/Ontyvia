@@ -4,7 +4,7 @@ An open-source, standalone, vendor-neutral operational ontology platform.
 
 Ontyvia defines what an enterprise's business objects mean, which rules apply to them and what may be done with them, and connects those definitions to real data and systems. LLMs and agents help build and maintain the ontology. The core runs without them.
 
-**Status: first prototype.** It has no authentication and listens on localhost only. Do not use it with real data.
+**Status: v0.1.0, a standalone prototype. Not ready for production.** It has no authentication and listens on localhost only. Do not use it with real data. The [release notes](CHANGELOG.md) say what works and what is missing.
 
 ## Try it
 
@@ -88,3 +88,7 @@ uv run pytest
 uv run ruff check
 uv run python -m benchmarks run   # extraction quality, offline and free
 ```
+
+## License
+
+Copyright 2026 Xiaoyin Bai. Licensed under the [Apache License 2.0](LICENSE).

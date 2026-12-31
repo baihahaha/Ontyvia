@@ -12,7 +12,7 @@ from ontyvia.ai.agent import OntologyEngineer, RunRequest
 from ontyvia.ai.llm import Capabilities, Gateway, Result, Step, ToolCall
 from ontyvia.ai.offline import OfflineProvider
 from ontyvia.core.registry import Change, Evidence
-from ontyvia.errors import Conflict, InvalidRequest, SourceUnavailable
+from ontyvia.errors import Conflict, InvalidRequest, QueryTooBroad, SourceUnavailable
 from ontyvia.grounding.deployment import ExecutionResult, load_deployment
 from ontyvia.grounding.providers import Condition, DuckDbProvider, SqliteProvider
 from ontyvia.runtime.data import Ref
@@ -773,3 +773,91 @@ def test_duckdb_compares_text_by_character_code(tmp_path):
     assert [r["a"] for r in p.fetch("t", ["a"], order_by=[("a", False)])] == ["B", "a", "b"]
     for op, value, found in (("lt", "a", ["B"]), ("eq", "b", ["b"]), ("in", ["b"], ["b"]), ("not-in", ["b"], ["B", "a"])):
         assert [r["a"] for r in p.fetch("t", ["a"], [Condition("a", op, value)], [("a", False)])] == found
+
+
+# ---------------------------------------------------------------- order and request keys (review of 2026-12-31)
+
+def loose(monkeypatch):
+    """A source that cannot be told how to compare text."""
+    monkeypatch.setattr(SqliteProvider, "exact_text", False)
+    monkeypatch.setattr(SqliteProvider, "exact", "{}")
+
+
+@pytest.mark.parametrize("exact", [True, False])
+def test_pages_follow_the_key_the_same_way_on_every_source(bank, monkeypatch, exact):
+    db = sqlite3.connect(bank.data_dir / "core_banking.db")
+    create = db.execute("SELECT sql FROM sqlite_master WHERE name='accounts'").fetchone()[0]
+    assert "acct_no TEXT" in create
+    db.execute(create.replace("accounts", "copy", 1).replace("acct_no TEXT", "acct_no TEXT COLLATE NOCASE"))
+    db.execute("INSERT INTO copy SELECT * FROM accounts")
+    db.execute("DROP TABLE accounts")
+    db.execute("ALTER TABLE copy RENAME TO accounts")
+    db.execute("DELETE FROM accounts WHERE rowid > 4")
+    for i, (key, balance) in enumerate((("a", "5"), ("B", "5"), ("c", "5"), ("D", "7")), 1):
+        db.execute("UPDATE accounts SET acct_no=?, balance=? WHERE rowid=?", (key, balance, i))
+    db.commit()
+    db.close()
+    if not exact:
+        loose(monkeypatch)
+
+    def pages(size, **query):
+        out = []
+        for offset in range(0, 4, size):
+            r = bank.engine.query(bank.actor("olivia"), ACCOUNT, limit=size, offset=offset, **query)
+            assert r["hasMore"] == (offset + size < 4)
+            out += [o["properties"]["accountNumber"] for o in r["objects"]]
+        return out
+
+    for size in (1, 2, 3, 4):
+        assert pages(size) == ["B", "D", "a", "c"]
+        assert pages(size, order_by=[{"property": "balance"}]) == ["B", "a", "c", "D"]  # equal balances: by key
+        assert pages(size, order_by=[{"property": "balance", "descending": True}]) == ["D", "B", "a", "c"]
+        assert pages(size, order_by=[{"property": "accountNumber", "descending": True}]) == ["c", "a", "D", "B"]
+
+
+def test_a_source_that_sorts_loosely_is_never_asked_for_a_page(bank, monkeypatch):
+    loose(monkeypatch)
+    limits, fetch = [], SqliteProvider.fetch
+
+    def watched(self, asset, columns, where=(), order_by=(), limit=None, offset=0):
+        limits.append((limit, offset))
+        return fetch(self, asset, columns, where, order_by, limit, offset)
+
+    monkeypatch.setattr(SqliteProvider, "fetch", watched)
+    monkeypatch.setattr("ontyvia.runtime.data.SCAN_LIMIT", 3)
+    with pytest.raises(QueryTooBroad):  # not a page that could be the wrong one
+        bank.engine.query(bank.actor("olivia"), ACCOUNT, limit=1)
+    assert limits == [(4, 0)]
+
+
+def test_two_actions_with_the_same_key_are_two_requests(bank, tmp_path, monkeypatch):
+    other = "banking.risk.ReopenRiskCase"
+    remap(bank, tmp_path, lambda d: d["actions"].update({other: "risk-system"}))
+    d = bank.registry.release("banking.risk")[0].action_types["CreateRiskCase"].dump()
+    d.pop("id")
+    publish(bank, "banking.risk", "actionType", "ReopenRiskCase", d)
+    publish(bank, "banking.risk", "policy", "AnalystsReopen", {
+        "description": "d", "subject": {"roles": bank.actor("olivia").roles}, "operation": "invoke",
+        "resources": ["ReopenRiskCase"], "effect": "allow"})
+    executor = use_executor(bank, monkeypatch, Recorder())
+    for action in (CREATE, other):
+        assert bank.engine.invoke(bank.actor("olivia"), action, CASE, "k")["status"] == "succeeded"
+    assert len({r.idempotency_key for r in executor.requests}) == 2
+
+
+@pytest.mark.parametrize("older", [False, True])
+def test_a_repeated_request_keeps_its_key(bank, monkeypatch, older):
+    sent = []
+
+    class Silent:
+        def execute(self, request):
+            sent.append(request.idempotency_key)
+            raise TimeoutError
+
+    use_executor(bank, monkeypatch, Silent())
+    r = bank.engine.invoke(bank.actor("olivia"), CREATE, CASE, "k")
+    if older:  # recorded before the action became part of the key
+        body = {k: v for k, v in r.items() if k != "requestKey"}
+        bank.store.run("UPDATE invocations SET body=? WHERE id=?", json.dumps(body), r["id"])
+    bank.engine.invoke(bank.actor("olivia"), CREATE, CASE, "k")
+    assert sent[1] == ("olivia:k" if older else sent[0])
