@@ -56,7 +56,7 @@ class InvestmentSystem(ExecutionAdapter):
 
     def execute(self, request: ExecutionRequest) -> ExecutionResult:
         p = request.parameters
-        if p["amount"] <= 0:
+        if not p["amount"].is_finite() or p["amount"] <= 0:
             return ExecutionResult("failed", failure="InvalidAmount")
         with closing(sqlite3.connect(self.path, isolation_level=None, timeout=10)) as db:
             db.execute("BEGIN IMMEDIATE")

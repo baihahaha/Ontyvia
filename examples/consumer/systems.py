@@ -3,9 +3,11 @@
 import sqlite3
 from contextlib import closing
 from datetime import UTC, datetime
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 
 from ontyvia.grounding.deployment import ExecutionAdapter, ExecutionResult
+
+OPEN = ("requested", "driving")  # rides that have not ended
 
 
 class _Sqlite(ExecutionAdapter):
@@ -31,9 +33,18 @@ class PaymentSystem(_Sqlite):
         if done:
             return ExecutionResult("succeeded", output=done[0])
         p = request.parameters
-        payment, amount = db.execute("SELECT id, amount FROM payments WHERE order_ref=?", (p["order"].key[0],)).fetchone()
-        refunded = sum(Decimal(str(r[0])) for r in db.execute("SELECT amount FROM refunds WHERE payment_id=?", (payment,)))
-        if p["amount"] > Decimal(str(amount)) - refunded:
+        payments = db.execute("SELECT id, amount FROM payments WHERE order_ref=?", (p["order"].key[0],)).fetchall()
+        if len(payments) != 1:
+            return ExecutionResult("failed", message="The order does not have exactly one payment.")
+        payment, paid = payments[0]
+        refunds = db.execute("SELECT amount FROM refunds WHERE payment_id=?", (payment,)).fetchall()
+        try:
+            paid, *refunded = (Decimal(str(x)) for x in (paid, *(r[0] for r in refunds)))
+        except InvalidOperation:
+            paid, refunded = Decimal("NaN"), []
+        if not all(x.is_finite() for x in (p["amount"], paid, *refunded)):
+            return ExecutionResult("failed", message="An amount is not a valid number, so nothing was refunded.")
+        if not 0 < p["amount"] <= paid - sum(refunded):
             return ExecutionResult("failed", failure="ExceedsRefundable")
         refund = f"RF-{db.execute('SELECT COUNT(*) FROM refunds').fetchone()[0] + 1}"
         db.execute("INSERT INTO refunds VALUES (?,?,?,?,?)", (refund, payment, str(p["amount"]),
@@ -42,17 +53,20 @@ class PaymentSystem(_Sqlite):
 
 
 class DispatchSystem(_Sqlite):
-    """Guarantees nothing: it does not remember request keys or check whether a ride is still open."""
-
     file = "ride.db"
+    guarantees = {"consumer.ride.ReassignDriver": {"consumer.ride.RideIsOpen", "consumer.ride.DriverIsAvailable"}}
 
     def apply(self, db, request):
         ride, driver = request.parameters["ride"].key[0], request.parameters["driver"].key[0]
-        current = db.execute("SELECT driver_id FROM rides WHERE ride_id=?", (ride,)).fetchone()[0]
-        if current == driver:
-            return ExecutionResult("succeeded")
+        db.execute("CREATE TABLE IF NOT EXISTS requests (request_key TEXT PRIMARY KEY)")
+        if db.execute("SELECT 1 FROM requests WHERE request_key=?", (request.idempotency_key,)).fetchone():
+            return ExecutionResult("succeeded")  # already done, whatever has happened to the ride since
+        current, status = db.execute("SELECT driver_id, status FROM rides WHERE ride_id=?", (ride,)).fetchone()
+        if status not in OPEN:
+            return ExecutionResult("failed", message="This ride has already ended.")
         if not db.execute("UPDATE drivers SET is_free=0 WHERE driver_id=? AND is_free=1", (driver,)).rowcount:
             return ExecutionResult("failed", failure="DriverUnavailable")
         db.execute("UPDATE drivers SET is_free=1 WHERE driver_id=?", (current,))
         db.execute("UPDATE rides SET driver_id=? WHERE ride_id=?", (driver, ride))
+        db.execute("INSERT INTO requests VALUES (?)", (request.idempotency_key,))
         return ExecutionResult("succeeded")

@@ -1,6 +1,6 @@
 # Release Notes
 
-## v0.1.0 (2026-12-31)
+## v0.1.0 (2027-01-01)
 
 **The first version of Ontyvia: a standalone prototype. It is not ready for production.** Use it to try the idea on one computer, with made-up or public data only.
 
@@ -32,7 +32,7 @@ On six invented cases, Claude Haiku 5.5 scored between 96% and 100% in the five 
 
 ### Quality
 
-380 automated tests pass. Five external reviews of the code led to many of the fixes. Details and known limits are in the [progress and test log](docs/progress-and-test-log.md).
+439 automated tests pass. Five external reviews of the code led to many of the fixes. Details and known limits are in the [progress and test log](docs/progress-and-test-log.md).
 
 ### Fixed just before the release
 
@@ -40,9 +40,11 @@ On six invented cases, Claude Haiku 5.5 scored between 96% and 100% in the five 
 - **Repeated requests:** if the outcome of an action is unknown, its rules are checked again before the request is sent again. Only rules that the business system guarantees itself are left to that system. If a rule no longer holds, nothing is sent, and a person has to check in the business system whether the first attempt worked.
 - **Large ID numbers:** objects with 19-digit IDs can now be opened and followed, not only listed.
 - **Invalid amounts:** infinity and "not a number" are now "unknown" in data and refused in requests. Before, they could meet a limit or cause an error.
+- **Function results:** a result that is not a valid number, also as text, is now "unknown".
+- **Example systems:** the payment system checks all amounts itself before a refund. The dispatch system remembers requests, so a late repeat cannot undo a newer driver change.
 - **Order of pages and request keys:** pages have the same order on every source, and two actions with the same key are two requests.
 
-**If you write your own execution adapter:** list in `guarantees` the rules that your system enforces itself, but only if it also recognizes repeated requests. Without this, Ontyvia checks all rules again before it repeats a request.
+**If you write your own execution adapter:** list in `guarantees` the rules that your system enforces itself, but only if it also never carries out the same request twice. Ontyvia cannot verify this. Without this, Ontyvia checks all rules again before it repeats a request.
 
 ### Compatibility
 

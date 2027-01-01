@@ -3,6 +3,7 @@
 import json
 import shutil
 import sqlite3
+from decimal import Decimal
 
 import duckdb
 import pytest
@@ -14,7 +15,7 @@ from ontyvia.ai.offline import OfflineProvider
 from ontyvia.core.metamodel import Property
 from ontyvia.core.registry import Change, Evidence
 from ontyvia.errors import Conflict, InvalidRequest, QueryTooBroad, SourceUnavailable
-from ontyvia.grounding.deployment import ExecutionResult, load_deployment
+from ontyvia.grounding.deployment import ExecutionRequest, ExecutionResult, load_deployment
 from ontyvia.grounding.providers import Condition, DuckDbProvider, SqliteProvider
 from ontyvia.runtime.data import Ref, convert
 
@@ -1034,11 +1035,32 @@ def test_an_answer_that_is_no_finite_number_leaves_the_outcome_unknown(bank, mon
     assert bank.engine.invoke(bank.actor("olivia"), CREATE, CASE, "k")["status"] == "unknown"
 
 
-@pytest.mark.parametrize("score", [float("nan"), float("inf"), float("-inf")])
-def test_a_function_that_returns_no_finite_number_is_unknown(bank, monkeypatch, score):
-    monkeypatch.setitem(bank.engine.env.functions, "risk-scoring", lambda ctx, customer: score)
-    r = bank.engine.call_function(bank.actor("olivia"), "banking.risk.ScoreCustomerRisk", {"customer": LENA})
-    assert r["unknown"] and r["warnings"]
+def external(ws, monkeypatch, output, answer):
+    """Ask for a risk score whose implementation gives this answer."""
+    if output != "integer":
+        f = ws.registry.release("banking.risk")[0].functions["ScoreCustomerRisk"].dump()
+        publish(ws, "banking.risk", "function", "ScoreCustomerRisk", f | {"output": output})
+    monkeypatch.setitem(ws.engine.env.functions, "risk-scoring", lambda ctx, customer: answer)
+    return ws.engine.call_function(ws.actor("olivia"), "banking.risk.ScoreCustomerRisk", {"customer": LENA})
+
+
+@pytest.mark.parametrize("output", ["integer", "decimal"])
+@pytest.mark.parametrize("answer", [float("nan"), float("inf"), float("-inf"), "NaN", "sNaN", "Infinity", "-Infinity",
+                                    "not-a-number", "", True, [1], {"score": 1}])
+def test_a_function_that_returns_no_finite_number_is_unknown(bank, monkeypatch, output, answer):
+    r = external(bank, monkeypatch, output, answer)
+    assert r["unknown"] and r["value"] is None and f"did not return a valid {output}" in r["warnings"][0]
+
+
+@pytest.mark.parametrize("output,answer,value", [("integer", 7, 7), ("integer", "7", 7), ("integer", 7.0, 7), ("integer", 0, 0),
+                                                 ("decimal", "10.25", "10.25"), ("decimal", 10.25, "10.25"), ("decimal", 3, "3")])
+def test_a_function_that_returns_a_number_is_known(bank, monkeypatch, output, answer, value):
+    r = external(bank, monkeypatch, output, answer)
+    assert r["value"] == value and not r["unknown"] and not r["warnings"]
+
+
+def test_part_of_a_number_is_not_an_integer(bank, monkeypatch):
+    assert external(bank, monkeypatch, "integer", "10.25")["unknown"]
 
 
 NOT_HERS = "DELETE FROM account_holders WHERE cust_no=1001"  # breaks a rule that only Ontyvia checks
@@ -1123,3 +1145,117 @@ def test_a_repeat_is_sent_once_the_rules_hold_again(bank, monkeypatch):
     assert bank.engine.invoke(bank.actor("olivia"), CREATE, CASE, "k")["status"] == "unknown"
     sql(bank, "core_banking.db", "INSERT INTO account_holders SELECT * FROM kept WHERE cust_no=1001")
     assert bank.engine.invoke(bank.actor("olivia"), CREATE, CASE, "k")["status"] == "succeeded"
+
+
+# ---------------------------------------------------------------- the example systems keep what they guarantee
+
+REFUND, REASSIGN = "consumer.shared.RequestRefund", "consumer.ride.ReassignDriver"
+TEN = {"order": "consumer.shared.Order:F-1", "amount": "10", "reason": "cold"}
+
+
+def ride(driver):
+    return {"ride": "consumer.ride.RideOrder:R-1", "driver": f"consumer.ride.Driver:{driver}"}
+
+
+def lost(ws, monkeypatch, action, params, key, delivered):
+    """A request whose answer never arrives, whether or not the request did."""
+    name = ws.engine.deployment.actions[action]
+    real = ws.engine.env.executors[name]
+
+    class Lost:
+        def execute(self, request):
+            if delivered:
+                assert real.execute(request).status == "succeeded"
+            raise TimeoutError
+
+    ws.engine.env.executors[name] = Lost()
+    assert ws.engine.invoke(ws.actor("sam"), action, params, key)["status"] == "unknown"
+    ws.engine.env.executors[name] = real
+
+
+def rows(ws, file, query):
+    db = sqlite3.connect(ws.data_dir / file)
+    try:
+        return [r[0] for r in db.execute(query).fetchall()]
+    finally:
+        db.close()
+
+
+REFUNDS = "SELECT COUNT(*) FROM refunds WHERE payment_id='PM-3'"
+BAD_AMOUNTS = ["'Infinity'", "9e999", "-9e999", "'NaN'", "'sNaN'", "'abc'"]
+
+
+@pytest.mark.parametrize("stored", BAD_AMOUNTS)
+@pytest.mark.parametrize("change", ["UPDATE payments SET amount={} WHERE id='PM-3'",
+                                    "UPDATE refunds SET amount={} WHERE payment_id='PM-3'"])
+def test_nothing_is_refunded_on_an_invalid_amount(consumer, monkeypatch, change, stored):
+    lost(consumer, monkeypatch, REFUND, TEN, "k", delivered=False)
+    sql(consumer, "payments.db", change.format(stored))
+    r = consumer.engine.invoke(consumer.actor("sam"), REFUND, TEN, "k")
+    assert r["status"] == "failed" and "not a valid number" in r["message"]
+    assert rows(consumer, "payments.db", REFUNDS) == [1]  # the one from before
+
+
+def test_a_refund_that_was_made_is_still_confirmed_when_an_amount_is_invalid_later(consumer, monkeypatch):
+    lost(consumer, monkeypatch, REFUND, TEN, "k", delivered=True)
+    sql(consumer, "payments.db", "UPDATE payments SET amount='Infinity' WHERE id='PM-3'")
+    r = consumer.engine.invoke(consumer.actor("sam"), REFUND, TEN, "k")
+    assert r["status"] == "succeeded" and r["output"].endswith("RF-2")
+    assert rows(consumer, "payments.db", REFUNDS) == [2]
+
+
+@pytest.mark.parametrize("amount,status", [("0", "failed"), ("-1", "failed"), ("25.01", "failed"), ("Infinity", "failed"),
+                                           ("NaN", "failed"), ("25", "succeeded"), ("0.01", "succeeded")])
+def test_the_payment_system_enforces_the_whole_rule_itself(consumer, amount, status):
+    request = ExecutionRequest("i", REFUND, {"order": Ref("consumer.food.FoodOrder", ("F-1",)), "amount": Decimal(amount)},
+                               "sam", "key")
+    assert consumer.engine.env.executors["payment-system"].execute(request).status == status
+
+
+def test_an_order_with_two_payments_is_not_refunded(consumer, monkeypatch):
+    lost(consumer, monkeypatch, REFUND, TEN, "k", delivered=False)
+    sql(consumer, "payments.db", "INSERT INTO payments VALUES ('PM-4', 'F-1', '90')")
+    assert consumer.engine.invoke(consumer.actor("sam"), REFUND, TEN, "k")["status"] == "failed"
+
+
+DRIVER = "SELECT driver_id FROM rides WHERE ride_id='R-1'"
+
+
+def test_a_repeated_driver_change_does_not_undo_a_later_one(consumer, monkeypatch):
+    def go(driver, key):
+        return consumer.engine.invoke(consumer.actor("sam"), REASSIGN, ride(driver), key)["status"]
+
+    lost(consumer, monkeypatch, REASSIGN, ride("D-2"), "a", delivered=True)
+    assert go("D-1", "b") == "succeeded"
+    assert go("D-2", "a") == "succeeded"  # it was, at the time
+    assert rows(consumer, "ride.db", DRIVER) == ["D-1"]
+    assert rows(consumer, "ride.db", "SELECT is_free FROM drivers ORDER BY driver_id") == [0, 1, 0]
+    assert go("D-2", "c") == "succeeded"  # a new request is a new change
+    assert rows(consumer, "ride.db", DRIVER) == ["D-2"]
+
+
+@pytest.mark.parametrize("delivered,change,status,driver", [
+    (True, None, "succeeded", "D-2"), (False, None, "succeeded", "D-2"),
+    (True, "UPDATE rides SET status='done'", "succeeded", "D-2"), (False, "UPDATE rides SET status='done'", "failed", "D-1"),
+    (False, "UPDATE drivers SET is_free=0", "failed", "D-1")])
+def test_a_driver_change_without_an_answer_can_be_settled(consumer, monkeypatch, delivered, change, status, driver):
+    lost(consumer, monkeypatch, REASSIGN, ride("D-2"), "a", delivered)
+    if change:
+        sql(consumer, "ride.db", change)
+    assert consumer.engine.invoke(consumer.actor("sam"), REASSIGN, ride("D-2"), "a")["status"] == status
+    assert rows(consumer, "ride.db", DRIVER) == [driver]
+
+
+def test_an_order_for_an_infinite_amount_is_refused_by_the_investment_system(bank):
+    request = ExecutionRequest("i", "banking.investment.SubmitInvestmentOrder", {"amount": Decimal("Infinity")}, "ada", "key")
+    assert bank.engine.env.executors["investment-system"].execute(request).status == "failed"
+
+
+@pytest.mark.parametrize("example", ["bank", "consumer"])
+def test_every_guarantee_names_a_rule_that_is_left_to_the_system(example, request):
+    engine = request.getfixturevalue(example).engine
+    for executor in engine.env.executors.values():
+        for action, rules in executor.guarantees.items():
+            left = {engine.catalog.qualify(p.rule, engine.catalog.namespace_of(action), "rule")
+                    for p in engine.catalog.get("actionType", action).preconditions if p.enforcement == "executor"}
+            assert rules and rules <= left

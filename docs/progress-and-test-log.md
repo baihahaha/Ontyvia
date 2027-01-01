@@ -1,6 +1,6 @@
 # Progress and Test Log
 
-**Updated:** 2026-12-31
+**Updated:** 2027-01-01
 
 What has been built, how it was tested, and what remains untested. The reasons behind design choices are in [Decisions and Open Questions](decisions-and-open-questions.md). Newest entries come first in each section.
 
@@ -38,9 +38,19 @@ The fifth architecture review found four more bugs. All were reproduced first, t
 What this means in use:
 
 - If the first attempt did work and a rule that Ontyvia answers for no longer holds, the outcome stays unknown and a person has to check in the executing system.
-- An adapter has to list its guarantees. In the examples, the risk, investment and payment systems do. The dispatch system cannot: it does not remember request keys.
+- An adapter has to list its guarantees, and they must be true. Ontyvia cannot verify them.
 - If a mapping leaves out some objects with a filter, the links to them need the same filter. Otherwise they count as links to missing objects.
 - Filtering or sorting by a number asks the source up to two more short questions, to find values that are not finite numbers.
+
+A check of these fixes (2027-01-01) found three remaining bugs, also reproduced, fixed and covered by tests:
+
+| Bug | Now |
+|---|---|
+| The example payment system promised to enforce the refund limit, but paid on a repeat when the stored payment amount was infinite | It checks every amount itself, refuses zero and negative refunds, and needs exactly one payment. A refund already made is still confirmed. |
+| The example dispatch system did not remember requests, so a late repeat could undo a newer driver change | It remembers them, and checks itself that the ride is open and the driver is free |
+| Results of external functions were checked before conversion, so "Infinity" as text passed and other text caused an error | They are checked after conversion, for whole numbers too. Anything else is unknown. |
+
+The example investment system now also refuses an infinite amount itself.
 
 Linked objects are now always shown in the same order. The license is Apache 2.0, and the [release notes](../CHANGELOG.md) describe the version.
 
@@ -170,14 +180,14 @@ An external review listed 16 findings. The ones below were reproduced first and 
 
 ## 3. Automated tests
 
-**Last run 2026-12-31: 380 passed, 0 failed.** The code style check (Ruff) also passes. These tests use no real model and need no key.
+**Last run 2027-01-01: 439 passed, 0 failed.** The code style check (Ruff) also passes. These tests use no real model and need no key.
 
 | Suite | Passed | Covers |
 |---|---|---|
 | `tests/test_core.py` | 62 | Expression language, validation, compatibility, review and publishing, rollback, history that cannot be rewritten, core without any AI module |
 | `tests/test_runtime.py` | 49 | Objects across sources, filters, unknown values when a source is down, permissions, Actions, approval, duplicate and concurrent requests, recovery, the consumer example |
 | `tests/test_ai.py` | 22 | Discovery, evidence checks, blocking and masking of content, model adapters against simulated responses, vector search, HTTP API |
-| `tests/test_safety.py` | 155 | Links to missing objects, 64-bit keys, numbers that are not finite, rules checked again before a repeat, order of pages, request keys, missing checks, reasons for permissions and contradictions, requests that stand for other objects, text comparison, approval after changes, unknown outcomes, answers of executing systems, outdated and contradicting evidence, invented value lists, contradicting or incomplete links, hidden values, filters, duplicate keys, what a model may see, invalid agent requests |
+| `tests/test_safety.py` | 214 | What the example systems guarantee, results of external functions, links to missing objects, 64-bit keys, numbers that are not finite, rules checked again before a repeat, order of pages, request keys, missing checks, reasons for permissions and contradictions, requests that stand for other objects, text comparison, approval after changes, unknown outcomes, answers of executing systems, outdated and contradicting evidence, invented value lists, contradicting or incomplete links, hidden values, filters, duplicate keys, what a model may see, invalid agent requests |
 | `tests/test_discovery.py` | 37 | Prohibitions, merging several documents and tables: synonyms, equal names, links, additions to published concepts, codes, contradictions, both kinds of quotes, who may act, missing checks, published rules |
 | `tests/test_benchmark.py` | 55 | Broken actions and invented quotes lose points, every answer key is valid and earns full marks, wrong answers lose points in the right area, the budget is never exceeded even by parallel calls, saved answers get the same score again, the review page shows every expected element, held-out mistakes stay out of reports |
 

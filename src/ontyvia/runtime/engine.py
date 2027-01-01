@@ -103,10 +103,13 @@ class Context:
         output = self.catalog.parse_type(f.output, self.catalog.namespace_of(function))
         if result is None or result is UNKNOWN:
             return result
-        if isinstance(result, float | Decimal) and not Decimal(str(result)).is_finite():
-            self.session.warn(f"{function} did not return a finite number")
+        if output.name not in ("integer", "decimal"):
+            return result
+        try:
+            return convert(result, Property(type=output.name))
+        except (ValueError, TypeError, InvalidOperation):
+            self.session.warn(f"{function} did not return a valid {output.name}")
             return UNKNOWN
-        return Decimal(str(result)) if output.name == "decimal" else result
 
 
 class Engine:

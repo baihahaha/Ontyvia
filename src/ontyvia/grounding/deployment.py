@@ -116,7 +116,7 @@ class ExecutionAdapter(ABC):
     """
 
     # Action -> rules, by full name. List a rule only if the system enforces it itself whenever it first carries out a
-    # request, and answers a repeated key with the first outcome. After an unknown outcome, Ontyvia then leaves these rules
+    # request, and never carries out the same key twice. After an unknown outcome, Ontyvia then leaves these rules
     # to the system. All others must still hold before the request is sent again.
     guarantees: Mapping[str, Collection[str]] = MappingProxyType({})
 
