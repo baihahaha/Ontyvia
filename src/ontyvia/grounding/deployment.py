@@ -10,8 +10,10 @@ import hashlib
 import importlib
 import json
 from abc import ABC, abstractmethod
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any, Literal
 
 import yaml
@@ -112,6 +114,11 @@ class ExecutionAdapter(ABC):
 
     An answer that does not fit the action's contract is treated as an unknown outcome.
     """
+
+    # Action -> rules, by full name. List a rule only if the system enforces it itself whenever it first carries out a
+    # request, and answers a repeated key with the first outcome. After an unknown outcome, Ontyvia then leaves these rules
+    # to the system. All others must still hold before the request is sent again.
+    guarantees: Mapping[str, Collection[str]] = MappingProxyType({})
 
     @abstractmethod
     def execute(self, request: ExecutionRequest) -> ExecutionResult: ...

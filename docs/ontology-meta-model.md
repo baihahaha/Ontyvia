@@ -273,7 +273,7 @@ An Action Type is the contract for a permitted business operation. Ontyvia defin
 
 Every invocation carries an idempotency key supplied by the caller, so a repeated request is recognized.
 
-**Unknown outcome.** If the executing system does not answer, or its answer does not fit the Action's contract, the outcome is `unknown`. Repeating the request settles it, but only while the Action, its dependencies and the system behind it are unchanged. Otherwise the request is not sent again and someone has to check in that system.
+**Unknown outcome.** If the executing system does not answer, or its answer does not fit the Action's contract, the outcome is `unknown`. Repeating the request settles it, but only while the Action, its dependencies and the system behind it are unchanged, the request stands for the same objects, and the Action's rules still hold. Rules marked `executor` are left to the executing system only if its adapter guarantees two things: it enforces the rule when it first carries out the request, and it answers a repeated key with the first outcome [D45]. Otherwise the request is not sent again and someone has to check in that system.
 
 **Declared effects.** An effect states `creates`, `updates` or `deletes` for an Object Type (with the properties affected), or `links` or `unlinks` for a Relationship Type. Effects tell a person or agent what will happen before the call, support impact analysis, and show which cached data becomes stale. They are declarations: Ontyvia does not write the change itself.
 

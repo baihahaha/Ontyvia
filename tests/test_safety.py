@@ -11,11 +11,12 @@ import yaml
 from ontyvia.ai.agent import OntologyEngineer, RunRequest
 from ontyvia.ai.llm import Capabilities, Gateway, Result, Step, ToolCall
 from ontyvia.ai.offline import OfflineProvider
+from ontyvia.core.metamodel import Property
 from ontyvia.core.registry import Change, Evidence
 from ontyvia.errors import Conflict, InvalidRequest, QueryTooBroad, SourceUnavailable
 from ontyvia.grounding.deployment import ExecutionResult, load_deployment
 from ontyvia.grounding.providers import Condition, DuckDbProvider, SqliteProvider
-from ontyvia.runtime.data import Ref
+from ontyvia.runtime.data import Ref, convert
 
 PERSON, CUSTOMER = "banking.shared.IndividualCustomer", "banking.shared.Customer"
 TXN, CREATE = "banking.shared.Transaction", "banking.risk.CreateRiskCase"
@@ -861,3 +862,264 @@ def test_a_repeated_request_keeps_its_key(bank, monkeypatch, older):
         bank.store.run("UPDATE invocations SET body=? WHERE id=?", json.dumps(body), r["id"])
     bank.engine.invoke(bank.actor("olivia"), CREATE, CASE, "k")
     assert sent[1] == ("olivia:k" if older else sent[0])
+
+
+# ---------------------------------------------------------------- missing targets, numbers and repeats (fifth review)
+
+LENA = f"{CUSTOMER}:C-1001"  # owns two accounts
+
+
+def ask(ws, condition):
+    """The result of a rule about Lena."""
+    publish(ws, "banking.risk", "rule", "Asked", {
+        "description": "d", "message": "m", "parameters": {"customer": f"object-ref<{CUSTOMER}>"}, "condition": condition})
+    return ws.engine.evaluate_rule(ws.actor("olivia"), "banking.risk.Asked", {"customer": LENA})["result"]
+
+
+def owned(ws):
+    r = ws.engine.traverse(ws.actor("olivia"), LENA, "owns")
+    return r["total"], r["complete"]
+
+
+NO_LINKS = "DELETE FROM account_holders WHERE cust_no=1001"
+DANGLING = "INSERT INTO account_holders (cust_no, acct_no, share) VALUES (1001, 'A-GONE', 1)"
+
+
+@pytest.mark.parametrize("statements,links,total,number", [
+    ([], (2, True), "satisfied", "satisfied"),
+    ([NO_LINKS], (0, True), "satisfied", "satisfied"),  # known to be none
+    ([NO_LINKS, DANGLING], (0, False), "indeterminate", "indeterminate"),
+    ([DANGLING], (2, False), "indeterminate", "indeterminate")])
+def test_a_link_to_a_missing_object_is_not_the_same_as_no_link(bank, statements, links, total, number):
+    sql(bank, "core_banking.db", "UPDATE accounts SET balance=10", *statements)
+    assert owned(bank) == links
+    assert ask(bank, "sum(customer.owns, a => a.balance) <= 100") == total
+    assert ask(bank, "count(customer.owns) <= 5") == number
+
+
+def test_what_is_known_can_still_decide_despite_a_missing_object(bank):
+    sql(bank, "core_banking.db", "UPDATE accounts SET balance=10", DANGLING)
+    assert ask(bank, "any(customer.owns, a => a.balance == 10)") == "satisfied"
+    assert ask(bank, "all(customer.owns, a => a.balance > 10)") == "violated"
+    assert ask(bank, "all(customer.owns, a => a.balance == 10)") == "indeterminate"
+
+
+@pytest.mark.parametrize("asset,shown", [("accounts", 2), ("account_holders", 0)])
+def test_links_that_cannot_be_verified_are_not_complete(bank, monkeypatch, asset, shown):
+    assert ask(bank, "count(customer.owns) <= 5") == "satisfied"
+    provider = bank.engine.env.sources["core"]
+    real = provider.fetch
+
+    def fetch(name, *args, **kwargs):
+        if name == asset:
+            raise SourceUnavailable("Source is unavailable")
+        return real(name, *args, **kwargs)
+
+    monkeypatch.setattr(provider, "fetch", fetch)
+    assert owned(bank) == (shown, False)
+    r = bank.engine.evaluate_rule(bank.actor("olivia"), "banking.risk.Asked", {"customer": LENA})
+    assert r["result"] == "indeterminate"
+
+
+@pytest.mark.parametrize("customer,concerns", [("'C-GONE'", False), ("NULL", True)])
+def test_an_empty_to_one_link_is_known_but_a_broken_one_is_not(bank, customer, concerns):
+    db = sqlite3.connect(bank.data_dir / "risk_system.db")
+    create = db.execute("SELECT sql FROM sqlite_master WHERE name='cases'").fetchone()[0]
+    db.execute("DROP TABLE cases")
+    db.execute(create.replace("customer_id TEXT NOT NULL", "customer_id TEXT"))
+    db.execute(f"INSERT INTO cases VALUES ('RC-9', {customer}, 'r', 'open', '2026-01-01T00:00:00Z')")
+    db.commit()
+    db.close()
+    case = bank.engine.get(bank.actor("olivia"), "banking.risk.RiskCase:RC-9")
+    assert case["constraints"][0]["result"] == ("violated" if concerns else "indeterminate")
+    r = bank.engine.traverse(bank.actor("olivia"), "banking.risk.RiskCase:RC-9", "concerns")
+    assert (r["total"], r["complete"]) == (0, concerns)
+
+
+LARGEST, SMALLEST = 2 ** 63 - 1, -2 ** 63
+
+
+@pytest.mark.parametrize("kind", [SqliteProvider, DuckDbProvider])
+def test_every_64_bit_key_finds_its_row(tmp_path, kind):
+    path = tmp_path / "numbers.db"
+    keys = [0, 1, -1, 10 ** 18 - 1, 10 ** 18, LARGEST, SMALLEST]
+    db = sqlite3.connect(path) if kind is SqliteProvider else duckdb.connect(str(path))
+    db.execute("CREATE TABLE t (id BIGINT)")
+    for k in keys:
+        db.execute(f"INSERT INTO t VALUES ({k})")
+    db.commit()
+    db.close()
+    p = kind(path)
+    for k in keys:
+        assert p.fetch("t", ["id"], [Condition("id", "eq", str(k))]) == [{"id": k}]
+    assert len(p.fetch("t", ["id"], [Condition("id", "in", [str(k) for k in keys])])) == len(keys)
+    # Nothing outside the range exists, is rounded to a neighbor or breaks the source.
+    for k in (str(LARGEST + 1), str(SMALLEST - 1), "9" * 5000, "1.0", "1e3", "x", "", "\u0661"):
+        assert p.fetch("t", ["id"], [Condition("id", "in", [k])]) == []
+    assert len(p.fetch("t", ["id"], [Condition("id", "lt", LARGEST + 1)])) == len(keys)
+
+
+@pytest.mark.parametrize("number", [LARGEST, SMALLEST])
+def test_objects_with_the_largest_keys_can_be_opened_and_followed(bank, tmp_path, number):
+    sql(bank, "core_banking.db", "PRAGMA foreign_keys=OFF", f"UPDATE customers SET cust_no={number} WHERE cust_no=1001",
+        f"UPDATE account_holders SET cust_no={number} WHERE cust_no=1001")
+    olivia = bank.actor("olivia")
+    ref = next(o["ref"] for o in bank.engine.query(olivia, PERSON)["objects"] if o["ref"].endswith(str(number)))
+    assert bank.engine.get(olivia, ref)["ref"] == ref
+    accounts = bank.engine.traverse(olivia, ref, "owns")
+    assert accounts["total"] == 2
+    owners = bank.engine.traverse(olivia, accounts["links"][0]["object"]["ref"], "ownedBy")
+    assert ref in [x["object"]["ref"] for x in owners["links"]]
+
+
+@pytest.mark.parametrize("stored", ["'NaN'", "'sNaN'", "'Infinity'", "'-Infinity'", "9e999", "-9e999", "'abc'"])
+def test_an_amount_that_is_no_finite_number_is_unknown(bank, stored):
+    sql(bank, "core_banking.db", "UPDATE accounts SET balance=10", f"UPDATE accounts SET balance={stored} WHERE acct_no='A-2001'")
+    assert ask(bank, "sum(customer.owns, a => a.balance) <= 100") == "indeterminate"
+    olivia = bank.actor("olivia")
+    everything = bank.engine.query(olivia, ACCOUNT)["objects"]
+    assert next(o for o in everything if o["ref"].endswith("A-2001"))["unknown"] == ["balance"]
+    for op, value, found in (("lt", 100, len(everything) - 1), ("gt", 100, 0), ("eq", 10, len(everything) - 1)):
+        r = bank.engine.query(olivia, ACCOUNT, where=[{"property": "balance", "op": op, "value": value}])
+        assert (len(r["objects"]), r["indeterminate"]) == (found, 1)
+    for descending in (True, False):  # unknown values come last, on whatever page
+        order = [{"property": "balance", "descending": descending}]
+        pages = [bank.engine.query(olivia, ACCOUNT, order_by=order, limit=1, offset=i)["objects"][0]["ref"]
+                 for i in range(len(everything))]
+        assert pages[-1].endswith("A-2001") and len(set(pages)) == len(everything)
+
+
+@pytest.mark.parametrize("stored", ["nan", "inf", "-inf"])
+def test_a_filter_on_duckdb_says_that_an_amount_is_unknown(bank, stored):
+    with duckdb.connect(str(bank.data_dir / "lake.duckdb")) as db:
+        db.execute("CREATE TABLE copy AS SELECT * REPLACE (amount::DOUBLE AS amount) FROM transactions")
+        db.execute("DROP TABLE transactions")
+        db.execute("ALTER TABLE copy RENAME TO transactions")
+        db.execute(f"UPDATE transactions SET amount='{stored}'::DOUBLE WHERE txn_id='T-3001'")
+    for op in ("lt", "ge"):
+        r = bank.engine.query(bank.actor("olivia"), TXN, where=[{"property": "amount", "op": op, "value": 100}])
+        assert r["indeterminate"] == 1 and "T-3001" not in str(r["objects"])
+
+
+@pytest.mark.parametrize("balance,result", [("0", "satisfied"), ("49.99", "satisfied"), ("50", "satisfied"),
+                                            ("50.01", "violated")])
+def test_ordinary_amounts_still_count_exactly(bank, balance, result):
+    sql(bank, "core_banking.db", f"UPDATE accounts SET balance='{balance}'")
+    assert ask(bank, "sum(customer.owns, a => a.balance) <= 100") == result
+
+
+@pytest.mark.parametrize("kind", ["integer", "decimal"])
+@pytest.mark.parametrize("raw", ["NaN", "sNaN", "Infinity", "-Infinity", float("nan"), float("inf"), float("-inf")])
+def test_only_finite_numbers_are_numbers(kind, raw):
+    with pytest.raises(ValueError):
+        convert(raw, Property(type=kind))
+
+
+@pytest.mark.parametrize("amount", ["NaN", "sNaN", "Infinity", "-Infinity", float("inf"), float("nan")])
+def test_a_request_for_an_amount_that_is_no_number_is_refused(bank, amount):
+    order = {"customer": LENA, "product": "banking.investment.Product:" + bank.engine.query(
+        bank.actor("ada"), "banking.investment.Product")["objects"][0]["properties"]["productCode"], "amount": amount}
+    for call in (bank.engine.check, lambda *a: bank.engine.invoke(*a, "k")):
+        with pytest.raises(InvalidRequest):
+            call(bank.actor("ada"), "banking.investment.SubmitInvestmentOrder", order)
+    with pytest.raises(InvalidRequest):
+        bank.engine.query(bank.actor("olivia"), ACCOUNT, where=[{"property": "balance", "op": "lt", "value": amount}])
+
+
+@pytest.mark.parametrize("answer", ["NaN", "Infinity", float("-inf")])
+def test_an_answer_that_is_no_finite_number_leaves_the_outcome_unknown(bank, monkeypatch, answer):
+    action = bank.registry.release("banking.risk")[0].action_types["CreateRiskCase"].dump()
+    publish(bank, "banking.risk", "actionType", "CreateRiskCase", action | {"output": "decimal"})
+    use_executor(bank, monkeypatch, Recorder(ExecutionResult("succeeded", output=answer)))
+    assert bank.engine.invoke(bank.actor("olivia"), CREATE, CASE, "k")["status"] == "unknown"
+
+
+@pytest.mark.parametrize("score", [float("nan"), float("inf"), float("-inf")])
+def test_a_function_that_returns_no_finite_number_is_unknown(bank, monkeypatch, score):
+    monkeypatch.setitem(bank.engine.env.functions, "risk-scoring", lambda ctx, customer: score)
+    r = bank.engine.call_function(bank.actor("olivia"), "banking.risk.ScoreCustomerRisk", {"customer": LENA})
+    assert r["unknown"] and r["warnings"]
+
+
+NOT_HERS = "DELETE FROM account_holders WHERE cust_no=1001"  # breaks a rule that only Ontyvia checks
+OPEN_CASE = "INSERT INTO cases VALUES ('RC-9', 'C-1001', 'r', 'open', '2026-01-01T00:00:00Z')"  # one the system enforces
+
+
+class Undelivered:
+    def execute(self, request):
+        raise TimeoutError
+
+
+def undelivered(ws, monkeypatch, who="olivia"):
+    """The request never arrives."""
+    real = ws.engine.env.executors["risk-system"]
+    use_executor(ws, monkeypatch, Undelivered())
+    r = ws.engine.invoke(ws.actor(who), CREATE, CASE, "k")
+    if r["status"] == "pending-approval":
+        r = ws.engine.decide(ws.actor("marcus"), r["id"], True)
+    assert r["status"] == "unknown"
+    return use_executor(ws, monkeypatch, real)
+
+
+@pytest.mark.parametrize("who", ["olivia", "risk-agent"])  # the agent's request was approved
+def test_a_repeat_is_not_sent_if_a_rule_of_ontyvia_no_longer_holds(bank, monkeypatch, who):
+    undelivered(bank, monkeypatch, who)
+    sql(bank, "core_banking.db", NOT_HERS)
+    executor = use_executor(bank, monkeypatch, Recorder())
+    for _ in range(2):
+        r = bank.engine.invoke(bank.actor(who), CREATE, CASE, "k")
+        assert r["status"] == "unknown" and "TransactionsBelongToCustomer is no longer met" in r["message"]
+    assert executor.requests == []
+    assert bank.engine.invocation(bank.actor(who), r["id"])["status"] == "unknown"
+    assert bank.store.audit_log(subject=r["id"])[0]["event"] == "action.not-repeated"
+
+
+def test_a_repeat_is_not_sent_if_a_rule_of_ontyvia_cannot_be_checked(bank, monkeypatch):
+    undelivered(bank, monkeypatch)
+    sql(bank, "core_banking.db", NOT_HERS, DANGLING.replace("1001", "1002"),
+        "DELETE FROM account_holders WHERE acct_no IN (SELECT acct_no FROM accounts)",
+        "INSERT INTO account_holders (cust_no, acct_no, share) SELECT 9999, acct_no, 1 FROM accounts")
+    executor = use_executor(bank, monkeypatch, Recorder())
+    r = bank.engine.invoke(bank.actor("olivia"), CREATE, CASE, "k")
+    assert r["status"] == "unknown" and "cannot be checked now" in r["message"] and executor.requests == []
+
+
+def test_a_repeat_is_not_sent_even_if_the_first_attempt_worked_but_a_rule_of_ontyvia_no_longer_holds(bank, monkeypatch):
+    lose_answer(bank, monkeypatch)
+    sql(bank, "core_banking.db", NOT_HERS)
+    assert_not_repeated(bank, monkeypatch)
+
+
+def test_a_rule_that_the_system_guarantees_does_not_stop_a_repeat(bank, monkeypatch):
+    undelivered(bank, monkeypatch)
+    sql(bank, "risk_system.db", OPEN_CASE)
+    r = bank.engine.invoke(bank.actor("olivia"), CREATE, CASE, "k")
+    assert (r["status"], r["failure"]) == ("failed", "DuplicateCase")  # the system refused it itself
+
+
+@pytest.mark.parametrize("guarantees", [None, {}, {CREATE: {"banking.risk.SomethingElse"}},
+                                        {"banking.risk.Other": {"banking.risk.NoOpenCase"}}])
+def test_a_rule_left_to_the_system_without_a_guarantee_stops_a_repeat(bank, monkeypatch, guarantees):
+    undelivered(bank, monkeypatch)
+    sql(bank, "risk_system.db", OPEN_CASE)
+    executor = use_executor(bank, monkeypatch, Recorder())
+    if guarantees is not None:
+        executor.guarantees = guarantees
+    r = bank.engine.invoke(bank.actor("olivia"), CREATE, CASE, "k")
+    assert r["status"] == "unknown" and "NoOpenCase is no longer met" in r["message"] and executor.requests == []
+
+
+def test_a_guarantee_does_not_cover_a_rule_that_ontyvia_answers_for(bank, monkeypatch):
+    undelivered(bank, monkeypatch)
+    sql(bank, "core_banking.db", NOT_HERS)
+    executor = use_executor(bank, monkeypatch, Recorder())
+    executor.guarantees = {CREATE: {"banking.risk.NoOpenCase", "banking.risk.TransactionsBelongToCustomer"}}
+    assert bank.engine.invoke(bank.actor("olivia"), CREATE, CASE, "k")["status"] == "unknown" and executor.requests == []
+
+
+def test_a_repeat_is_sent_once_the_rules_hold_again(bank, monkeypatch):
+    undelivered(bank, monkeypatch)
+    sql(bank, "core_banking.db", "CREATE TABLE kept AS SELECT * FROM account_holders", NOT_HERS)
+    assert bank.engine.invoke(bank.actor("olivia"), CREATE, CASE, "k")["status"] == "unknown"
+    sql(bank, "core_banking.db", "INSERT INTO account_holders SELECT * FROM kept WHERE cust_no=1001")
+    assert bank.engine.invoke(bank.actor("olivia"), CREATE, CASE, "k")["status"] == "succeeded"

@@ -16,6 +16,8 @@ HIGH_RISK = {"KP", "IR", "SY"}
 class RiskSystem(ExecutionAdapter):
     """Owns risk cases. Enforces 'one open case per customer' in its own transaction."""
 
+    guarantees = {"banking.risk.CreateRiskCase": {"banking.risk.NoOpenCase"}}
+
     def __init__(self, data_dir: Path):
         self.path = data_dir / "risk_system.db"
 
@@ -47,6 +49,8 @@ class RiskSystem(ExecutionAdapter):
 
 
 class InvestmentSystem(ExecutionAdapter):
+    guarantees = {"banking.investment.SubmitInvestmentOrder": {"banking.investment.PositiveAmount"}}
+
     def __init__(self, data_dir: Path):
         self.path = data_dir / "investment_system.db"
 

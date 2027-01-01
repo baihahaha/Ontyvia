@@ -24,6 +24,7 @@ class _Sqlite(ExecutionAdapter):
 
 class PaymentSystem(_Sqlite):
     file = "payments.db"
+    guarantees = {"consumer.shared.RequestRefund": {"consumer.shared.WithinRefundableAmount"}}
 
     def apply(self, db, request):
         done = db.execute("SELECT id FROM refunds WHERE request_key=?", (request.idempotency_key,)).fetchone()
@@ -41,6 +42,8 @@ class PaymentSystem(_Sqlite):
 
 
 class DispatchSystem(_Sqlite):
+    """Guarantees nothing: it does not remember request keys or check whether a ride is still open."""
+
     file = "ride.db"
 
     def apply(self, db, request):

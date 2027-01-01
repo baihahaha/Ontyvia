@@ -11,6 +11,7 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from decimal import Decimal, InvalidOperation
+from functools import cache
 from typing import Any
 from urllib.parse import quote, unquote
 
@@ -81,12 +82,15 @@ def convert(raw, prop: Property, mapping: FieldMapping | None = None):
             if str(raw) not in prop.values:
                 raise ValueError(f"{raw!r} is not an allowed value")
             return str(raw)
-        case "integer":
-            if Decimal(str(raw)) != int(raw):
+        case "integer" | "decimal":
+            number = Decimal(str(raw))
+            if not number.is_finite():
+                raise ValueError(f"{raw!r} is not a finite number")
+            if prop.type == "decimal":
+                return number
+            if number != int(raw):
                 raise ValueError(f"{raw!r} is not an integer")
             return int(raw)
-        case "decimal":
-            return Decimal(str(raw))
         case "boolean":
             text = str(raw).lower()
             if text not in ("true", "false", "1", "0"):
@@ -217,7 +221,12 @@ class ReadSession:
             seen.add(ref)
             record = Record(ref, {n: None for n, p in props.items() if not p.derived})
             for name, k in zip(identity, key):
-                record.values[name] = convert(k, props[name])
+                try:
+                    record.values[name] = convert(k, props[name])
+                except (ValueError, TypeError, InvalidOperation):
+                    record.values[name] = UNKNOWN
+                    self.warn(f"{primary.source}.{primary.asset} has a business key with an invalid {name}",
+                              object_type, prop=name)
                 record.provenance[name] = {"source": primary.source, "asset": primary.asset,
                                            "field": ", ".join(primary.identity.columns),
                                            "method": primary.identity.method}
@@ -312,6 +321,13 @@ class ReadSession:
         provider = self.plane.env.sources[m.source]
         props = self.catalog.properties(object_type)
 
+        @cache
+        def misplaced(column):
+            """Whether some values are no finite numbers. The source would still compare and sort them: infinity and,
+            depending on the source, text or NaN lie at or beyond the ends of the number line."""
+            return any(provider.fetch(m.asset, [column], [*self._constant(m), Condition(column, op, end)], limit=1)
+                       for op, end in (("ge", float("inf")), ("le", float("-inf"))))
+
         def pushable(name, ordering=False):
             f = m.field(name)
             p = props[name]
@@ -321,6 +337,8 @@ class ReadSession:
             column = provider.asset(m.asset).column(f.column)
             textual = column.is_text if column else True
             if textual != (p.type in ("string", "enum")) or (ordering and (f.values or textual and not provider.exact_text)):
+                return None
+            if p.type in ("integer", "decimal") and misplaced(f.column):
                 return None
             return f
 
@@ -447,6 +465,7 @@ class ReadSession:
                 self.warn(str(e))
                 self.unreachable |= set(targets.values())
                 exists = None
+                complete = False
             for near_key, far_key, row in zip(near_keys, far_keys, rows):
                 if near_key not in by_key:
                     continue
@@ -457,6 +476,7 @@ class ReadSession:
                     continue
                 target = targets.get(far_key)
                 if not target or (exists is not None and exists[target] is None):
+                    complete = False  # something is linked, but nobody can say what
                     if found_all:
                         self.warn(f"{q}: {far_key[0]} is referenced in {m.source}.{m.asset} but does not exist",
                                   *self.catalog.concrete_types(target_type))

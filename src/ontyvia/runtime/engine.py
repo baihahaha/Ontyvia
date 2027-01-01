@@ -103,6 +103,9 @@ class Context:
         output = self.catalog.parse_type(f.output, self.catalog.namespace_of(function))
         if result is None or result is UNKNOWN:
             return result
+        if isinstance(result, float | Decimal) and not Decimal(str(result)).is_finite():
+            self.session.warn(f"{function} did not return a finite number")
+            return UNKNOWN
         return Decimal(str(result)) if output.name == "decimal" else result
 
 
@@ -517,7 +520,7 @@ class Engine:
             self.store.audit(actor.id, "action.denied", action, reason=decision.reason, parameters=params)
             raise Forbidden(f"You cannot invoke {action}: {decision.reason}")
         if existing:
-            return self._settle(json.loads(existing["body"]), args, decision.effect)
+            return self._settle(ctx, json.loads(existing["body"]), args, decision.effect)
 
         results = self._preconditions(ctx, action, args)
         body = {"id": f"I-{uuid.uuid4().hex[:10]}", "action": action, "actor": actor.dump(), "parameters": params,
@@ -542,18 +545,31 @@ class Engine:
                          **({"parameters": params, "preconditions": results} if definition.audit_level == "full" else {}))
         return self._execute(body, args) if body["status"] == "executing" else body
 
-    def _settle(self, body: dict, args: dict, effect: str) -> dict:
+    def _unmet(self, ctx: Context, action: str, args: dict) -> list[dict]:
+        """Rules that forbid sending a request again. The first attempt may never have arrived, so the repeat may be what
+        carries it out. Only a system that guarantees a rule itself is trusted with it: the rule may no longer hold
+        just because the first attempt succeeded."""
+        guaranteed = getattr(self.env.executors[self.deployment.actions[action]], "guarantees", {}).get(action, ())
+        return [r for r in self._blocking(self._preconditions(ctx, action, args))
+                if not (r["enforcement"] == "executor" and r["rule"] in guaranteed)]
+
+    def _settle(self, ctx: Context, body: dict, args: dict, effect: str) -> dict:
         """Ask again for an outcome that was never learned.
 
-        The executor recognizes the key, so that is safe, but only for the same request to the same system.
+        The executor recognizes the key, so that is safe, but only for the same request to the same system,
+        and only while the rules that Ontyvia answers for still hold.
         """
-        changed = body.get("contract") != self.contract(body["action"])
-        moved = body.get("sent") != self._sent(args)
-        if not changed and not moved and (effect == "allow" or body.get("approval", {}).get("approved")):
+        if body.get("contract") != self.contract(body["action"]):
+            reason = "the action, something it depends on, or the system behind it has changed"
+        elif body.get("sent") != self._sent(args):
+            reason = "it now stands for other objects than before"
+        elif effect != "allow" and not body.get("approval", {}).get("approved"):
+            reason = "it now needs an approval that it never had"
+        elif unmet := self._unmet(ctx, body["action"], args):
+            reason = " and ".join(
+                f"{r['rule']} {'is no longer met' if r['result'] == 'violated' else 'cannot be checked now'}" for r in unmet)
+        else:
             return self._execute(body, args, from_status="unknown")
-        reason = ("the action, something it depends on, or the system behind it has changed" if changed
-                  else "it now stands for other objects than before" if moved
-                  else "it now needs an approval that it never had")
         self.store.audit(body["actor"]["id"], "action.not-repeated", body["id"], reason=reason)
         return body | {"replayed": True, "message": f"The outcome is unknown, and the request was not sent again because "
                                                     f"{reason}. Check in the executing system whether it took effect."}

@@ -32,7 +32,17 @@ On six invented cases, Claude Haiku 5.5 scored between 96% and 100% in the five 
 
 ### Quality
 
-316 automated tests pass. Four external reviews of the code led to many of the fixes. Details and known limits are in the [progress and test log](docs/progress-and-test-log.md).
+380 automated tests pass. Five external reviews of the code led to many of the fixes. Details and known limits are in the [progress and test log](docs/progress-and-test-log.md).
+
+### Fixed just before the release
+
+- **Missing linked objects:** if a customer is linked to an account that does not exist, totals and counts are now "unknown". Before, the account was left out, and a limit could wrongly count as met.
+- **Repeated requests:** if the outcome of an action is unknown, its rules are checked again before the request is sent again. Only rules that the business system guarantees itself are left to that system. If a rule no longer holds, nothing is sent, and a person has to check in the business system whether the first attempt worked.
+- **Large ID numbers:** objects with 19-digit IDs can now be opened and followed, not only listed.
+- **Invalid amounts:** infinity and "not a number" are now "unknown" in data and refused in requests. Before, they could meet a limit or cause an error.
+- **Order of pages and request keys:** pages have the same order on every source, and two actions with the same key are two requests.
+
+**If you write your own execution adapter:** list in `guarantees` the rules that your system enforces itself, but only if it also recognizes repeated requests. Without this, Ontyvia checks all rules again before it repeats a request.
 
 ### Compatibility
 

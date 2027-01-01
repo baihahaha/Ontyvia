@@ -79,7 +79,7 @@ Each has a working answer, so nothing is blocked. The ones worth settling first 
 | D10 | `require-approval` adds a condition to a permission; a separate `allow` is still needed. | Otherwise a rule meant to restrict agents would grant them access. |
 | D11 | Approving is its own Policy operation. Only a person other than the requester can approve, and conditions are checked again afterwards. | Separation of duties. |
 | D12 | `restricted` properties need an explicit Policy; reading the type is not enough. Filtering, sorting and grouping by a property need the right to read it. | Those operations would otherwise reveal the values. |
-| D13 | Every invocation carries an idempotency key. If the outcome is unknown, sending the same request again settles it. | Prevents duplicates without distributed transactions. |
+| D13 | Every invocation carries an idempotency key. If the outcome is unknown, sending the same request again settles it, within the limits of D26, D39 and D45. | Prevents duplicates without distributed transactions. |
 | D14 | Authors cannot review their own proposals, and agents can never review, publish or approve. | Keeps people in charge. |
 | D15 | A quote from a model counts as evidence only if it appears in the source text. | A model must not be able to invent its own evidence. |
 | D16 | Structure is read from data without an LLM. Row values are never sent to a model; until 2026-12-28 a validation message could contain one. Counts, table names and column names are sent. | More reliable, and protects data. |
@@ -92,7 +92,7 @@ Each has a working answer, so nothing is blocked. The ones worth settling first 
 | D23 | Evidence supports exactly the definition it was given for. After a change it is shown as outdated and no longer counts; a person who changes a definition backs it with their own statement. A contradiction stays until the definition agrees with the evidence, or a reviewer accepts the conflict with a reason (tightened 2026-12-29). | Old evidence must not vouch for new content, and neither rewording nor another wrong value may hide a conflict. |
 | D24 | If the ontology allows one link and the data has several, logic treats the link as unknown. The links stay visible, with a warning. | Picking one would be a guess. |
 | D25 | A single match counts as certain only if everything that could hold a second one was searched. Otherwise a "to-one" link is unknown to logic, and no Rule, Function or Action accepts an object given only by its Interface. Viewing stays possible. | An unavailable source must not make a guess look like a fact. |
-| D26 | An unknown outcome is asked for again only with the same Action to the same system. If either has changed, or an approval is now needed that was never given, nothing is sent. | A repeat elsewhere could carry out the operation twice. |
+| D26 | An unknown outcome is asked for again only with the same Action to the same system. If either has changed, or an approval is now needed that was never given, nothing is sent. The rules must still hold as well (D45). | A repeat elsewhere could carry out the operation twice. |
 | D27 | An executor's answer that does not fit the Action's contract means the outcome is unknown, not succeeded or failed. | The system may have acted, whatever it answered. |
 | D28 | A reviewer must give a reason for every definition that is not supported, including inferred ones. | Labeling a guess as an assumption must not avoid the review. |
 | D29 | A closed list of values from a document needs one passage that names all of them. If the data has other codes, the definition is conflicting. | A model may invent or complete a list. |
@@ -111,6 +111,9 @@ Each has a working answer, so nothing is blocked. The ones worth settling first 
 | D42 | The key sent to an executing system contains the person, the Action and the caller's key. | One system may carry out several Actions. The same caller's key for two of them means two requests. |
 | D43 | v0.1.0 is the standalone prototype. Reading data through Datyvia is planned for v0.2.0, as an optional source. Decided by the product owner, 2026-12-31. | Each product works without the other. |
 | D44 | In the planned company credit overview, the amount of a loan is what is still owed, not the original amount. Decided by the product owner, 2026-12-31. | Only what is still owed uses up the limit. |
+| D45 | Before a request with an unknown outcome is sent again, the Action's rules must still hold. The only exceptions are rules marked `executor` for which the execution adapter lists a guarantee: the system enforces the rule itself when it first carries out the request, and it answers a repeated key with the first outcome. By default an adapter guarantees nothing. Decided by the product owner, 2026-12-31. | The first attempt may never have arrived, so the repeat may be what carries it out. But a rule such as "no open case" also stops holding because the first attempt worked. |
+| D46 | A link to an object that does not exist or cannot be verified makes the set of links incomplete. | A total or count over it would otherwise look certain and could wrongly meet a limit. |
+| D47 | Only finite numbers are numbers. Infinity, "not a number" and text are unknown in data and refused in requests. | Minus infinity would meet every upper limit. |
 
 ### Technology, for the prototype only
 

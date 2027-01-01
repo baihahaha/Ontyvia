@@ -74,6 +74,7 @@ class SqlProvider(MetadataProvider, DataAccessProvider):
     batch = 500
     exact_text = True
     exact = "{} COLLATE BINARY"  # how to compare a text column by character code
+    integer_bits = 64  # the widest signed integer that the source stores and compares exactly
 
     def __init__(self, path: str | Path):
         self.path = str(path)
@@ -116,8 +117,12 @@ class SqlProvider(MetadataProvider, DataAccessProvider):
     def _coerce(self, asset, column, value):
         """Business keys are text; give integer columns an integer to compare with."""
         if isinstance(value, str) and re.search("INT", self.asset(asset).column(column).type):
-            return int(value) if re.fullmatch(r"-?\d{1,18}", value) else None
+            number = int(value) if re.fullmatch(r"-?[0-9]{1,39}", value) else None
+            return number if number is not None and self._fits(number) else None  # no such key can exist
         return value
+
+    def _fits(self, number: int) -> bool:
+        return -(1 << self.integer_bits - 1) <= number < 1 << self.integer_bits - 1
 
     def fetch(self, asset, columns, where=(), order_by=(), limit=None, offset=0):
         big = [c for c in where if c.op == "in" and len(c.value) > self.batch]
@@ -183,7 +188,10 @@ class SqliteProvider(SqlProvider):
 
     def bind(self, value):
         # SQLite has no decimal type; column affinity converts the text back to a number.
-        return str(value) if isinstance(value, Decimal) else int(value) if isinstance(value, bool) else value
+        # The same goes for an integer that is too large for it.
+        if isinstance(value, Decimal) or isinstance(value, int) and not self._fits(value):
+            return str(value)
+        return int(value) if isinstance(value, bool) else value
 
     def introspect(self):
         out = []
@@ -201,6 +209,7 @@ class SqliteProvider(SqlProvider):
 
 class DuckDbProvider(SqlProvider):
     exact = "({} COLLATE C)"
+    integer_bits = 128
 
     def query(self, sql, args):
         import duckdb
